@@ -17,4 +17,20 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - run: python -m pytest
+      - name: Lint
+        run: ruff check --select E4,E7,E9,F,I .
+
+      - name: Build
+        run: python -m compileall src
+
+      - name: Test
+        run: python -m pytest
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Docker image
+        run: docker build -t paylink .
