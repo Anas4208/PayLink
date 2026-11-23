@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
 
   db:
     image: postgres:16
@@ -11,3 +14,15 @@ services:
       POSTGRES_DB: paylink
       POSTGRES_USER: paylink
       POSTGRES_PASSWORD: paylink
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paylink -d paylink"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+    volumes:
+      - paylink-db:/var/lib/postgresql/data
+
+volumes:
+  paylink-db:
