@@ -1,0 +1,61 @@
+sequenceDiagram
+    autonumber
+    actor C as Customer
+    participant API as Payment API
+    participant PP as Payment Processing
+    participant FR as Fraud Checks
+    participant FE as Fees
+    participant W as Wallet and Ledger
+    participant BI as Biller Integration
+    participant B as Biller (ElectroCo)
+    participant N as Notifications
+
+    C->>API: POST /bills/inquiry (meter number)
+    API->>BI: inquiry
+    BI->>B: get bill
+    B-->>BI: 350.00 EGP due
+    API->>FE: calculate fee
+    FE-->>API: 2.50 EGP
+    API-->>C: amount 350.00, fee 2.50, total 352.50
+
+    C->>API: POST /payments (Idempotency-Key)
+    API->>PP: create payment
+    PP->>PP: key already used?
+    alt key seen before
+        PP-->>API: original result
+        API-->>C: original result
+    else new key
+        PP->>FR: run rule chain (limit, velocity, blocked)
+        alt check fails
+            FR-->>PP: rejected(reason)
+            PP-->>C: Rejected with reason
+        else checks pass
+            FR-->>PP: ok
+            PP->>W: hold 352.50 (atomic, no negative balance)
+            alt funds insufficient
+                W-->>PP: insufficient
+                PP-->>C: Rejected
+            else held
+                W-->>PP: FundsHeld
+                PP->>BI: pay(reference)
+                BI->>B: payment request
+                alt biller confirms
+                    B-->>BI: paid
+                    BI-->>PP: success
+                    PP->>W: hold to final charge, credit fee income, commission if agent
+                    PP->>N: payment completed
+                    N-->>C: SMS and push
+                else biller refuses
+                    B-->>BI: error code
+                    BI-->>PP: failed(reason)
+                    PP->>W: release hold
+                    PP->>N: payment failed
+                    N-->>C: SMS with reason
+                else no answer in 10 s
+                    BI-->>PP: timeout
+                    PP->>PP: state Unknown, money stays held
+                    PP-->>C: being processed
+                end
+            end
+        end
+    end

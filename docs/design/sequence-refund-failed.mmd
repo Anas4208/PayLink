@@ -1,0 +1,40 @@
+sequenceDiagram
+    autonumber
+    actor C as Customer
+    participant PP as Payment Processing
+    participant BI as Biller Integration
+    participant B as Biller
+    participant W as Wallet and Ledger
+    participant A as Audit Log
+    participant N as Notifications
+    participant R as Reconciliation
+
+    Note over PP: Payment is SentToBiller, funds held
+    PP->>BI: pay(reference)
+    BI->>B: payment request
+    alt biller refuses
+        B-->>BI: refusal with error code
+        BI-->>PP: failed(reason)
+        PP->>PP: SentToBiller to Failed
+    else timeout, later resolved
+        BI-->>PP: timeout
+        PP->>PP: SentToBiller to Unknown
+        loop retry after 1, 5, 15 min
+            PP->>BI: query(reference)
+            BI->>B: status
+            B-->>BI: refused or not found
+        end
+        alt biller confirms refusal
+            BI-->>PP: failed
+            PP->>PP: Unknown to Failed
+        else still unknown
+            R->>PP: settlement file shows no payment
+            PP->>PP: Unknown to Failed
+        end
+    end
+    PP->>W: release hold (ledger entry, held down, available up)
+    W-->>PP: released
+    PP->>PP: Failed to Refunded
+    PP->>A: record refund (who, when, why)
+    PP->>N: notify failure and refund
+    N-->>C: SMS with clear reason
