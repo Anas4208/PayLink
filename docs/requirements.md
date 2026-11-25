@@ -1,6 +1,6 @@
 # PayLink Requirements Pack (Phase 1)
 
-Status: DRAFT for author review. Based on the PayLink Year Work Project Student Brief, sections 2 to 3.
+Based on the PayLink Year Work Project Student Brief, sections 2 to 3.
 Stack (already in the repository): Python 3.13, FastAPI, PostgreSQL 16, Docker Compose, GitHub Actions.
 
 This document describes the planned system, not the current implementation.
