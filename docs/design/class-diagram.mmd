@@ -1,0 +1,132 @@
+classDiagram
+    class Customer {
+        +UUID id
+        +string phone
+        +VerificationLevel level
+        +bool blocked
+    }
+    class Agent {
+        +UUID id
+        +string name
+    }
+    class Wallet {
+        +UUID id
+        +Decimal available()
+        +Decimal held()
+    }
+    class LedgerEntry {
+        +UUID id
+        +Decimal amount
+        +EntryType type
+        +string reason
+        +string reference
+        +datetime createdAt
+    }
+    class Biller {
+        +UUID id
+        +string code
+        +bool active
+    }
+    class BillerService {
+        +UUID id
+        +string name
+        +Decimal minAmount
+        +Decimal maxAmount
+        +json requiredFields
+    }
+    class Payment {
+        +UUID id
+        +string reference
+        +string idempotencyKey
+        +Decimal amount
+        +Decimal fee
+        +Decimal total
+        +PaymentState state
+        +transition(event)
+    }
+    class PaymentState {
+        <<interface>>
+        +handle(payment, event)
+    }
+    class BillerAdapter {
+        <<interface>>
+        +inquiry(request) BillInfo
+        +pay(request) BillerResult
+        +query(reference) BillerResult
+    }
+    class ElectroCoAdapter
+    class AquaCoAdapter
+    class TopUpNetAdapter
+    class NetCoBatchAdapter
+    class BillerAdapterFactory {
+        +forBiller(code) BillerAdapter
+    }
+    class FeeStrategy {
+        <<interface>>
+        +calculate(amount) Decimal
+    }
+    class FixedFee
+    class PercentageFee
+    class TieredFee
+    class PromotionFee
+    class FraudRule {
+        <<interface>>
+        +check(payment) RuleResult
+        +setNext(rule)
+    }
+    class DailyLimitRule
+    class VelocityRule
+    class BlockedAccountRule
+    class Notification {
+        +UUID id
+        +Channel channel
+        +NotifyStatus status
+        +int attempts
+    }
+    class NotificationObserver {
+        <<interface>>
+        +onPaymentEvent(payment)
+    }
+    class RetryCommand {
+        +execute()
+    }
+    class Commission {
+        +Decimal amount
+    }
+    class AuditLog {
+        +string actor
+        +string action
+        +string reason
+        +datetime at
+    }
+    class SettlementFile
+    class ReconciliationReport
+
+    Customer "1" --> "1" Wallet
+    Agent "1" --> "1" Wallet
+    Wallet "1" --> "*" LedgerEntry
+    Biller "1" --> "*" BillerService
+    Customer "1" --> "*" Payment : makes
+    Agent "0..1" --> "*" Payment : on behalf
+    Payment --> BillerService : pays
+    Payment --> PaymentState
+    Payment "1" --> "*" LedgerEntry : creates
+    Payment "1" --> "0..1" Commission
+    Payment "1" --> "*" Notification
+    Payment ..> AuditLog : audited
+    BillerAdapterFactory ..> BillerAdapter
+    BillerAdapter <|.. ElectroCoAdapter
+    BillerAdapter <|.. AquaCoAdapter
+    BillerAdapter <|.. TopUpNetAdapter
+    BillerAdapter <|.. NetCoBatchAdapter
+    FeeStrategy <|.. FixedFee
+    FeeStrategy <|.. PercentageFee
+    FeeStrategy <|.. TieredFee
+    FeeStrategy <|.. PromotionFee
+    FraudRule <|.. DailyLimitRule
+    FraudRule <|.. VelocityRule
+    FraudRule <|.. BlockedAccountRule
+    NotificationObserver ..> Notification
+    RetryCommand ..> Payment
+    SettlementFile --> ReconciliationReport
+    ReconciliationReport ..> Payment

@@ -1,0 +1,70 @@
+@startuml
+title PayLink - Use cases (proposed design)
+skinparam nodesep 30
+skinparam ranksep 70
+skinparam usecase {
+  BackgroundColor #F5F5F5
+}
+left to right direction
+
+actor Customer as C
+actor Agent as A
+actor Support as S
+actor Admin as AD
+actor Billers as B
+
+rectangle "PayLink" {
+  usecase "Register" as UC1
+  usecase "View balance\nand history" as UC2
+  usecase "Top up wallet" as UC3
+  usecase "List billers" as UC4
+  usecase "Run bill inquiry" as UC5
+  usecase "Request refund" as UC7
+  usecase "Pay a bill" as UC6
+  usecase "Pay for a customer" as UC8
+  usecase "Check fraud rules" as UC17
+  usecase "Hold funds" as UC18
+  usecase "Send notification" as UC21
+  usecase "Approve refund" as UC11
+  usecase "Search payment" as UC9
+  usecase "Block / unblock\naccount" as UC10
+  usecase "Upgrade verification" as UC16
+  usecase "Review reconciliation" as UC12
+  usecase "Manage billers" as UC13
+  usecase "Edit fees and limits" as UC14
+  usecase "View daily totals" as UC15
+  usecase "Handle biller callback" as UC19
+  usecase "Reconcile settlement\nfile" as UC20
+}
+
+actor "SMS / Push" as N
+
+C --> UC1
+C --> UC2
+C --> UC3
+C --> UC4
+C --> UC5
+C --> UC7
+C --> UC6
+A --> UC8
+A --> UC3
+
+UC8 ..> UC6 : <<include>>
+UC6 ..> UC17 : <<include>>
+UC6 ..> UC18 : <<include>>
+UC6 ..> UC21 : <<include>>
+UC11 ..> UC7 : <<extend>>
+
+S --> UC11
+S --> UC9
+S --> UC10
+S --> UC16
+S --> UC12
+AD --> UC16
+AD --> UC13
+AD --> UC14
+AD --> UC15
+B --> UC19
+B --> UC20
+UC21 --> N
+@enduml
