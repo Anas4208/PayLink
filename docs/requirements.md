@@ -194,7 +194,7 @@ Priority uses MoSCoW. Each story maps to a brief requirement (FR-n). Acceptance 
 
 ## 6. Ambiguities found and decisions
 
-The brief also asks for the questions the AI asked. Add your own AI-session questions to this section before submitting. The items below are ambiguities found while reading the brief.
+The items below are ambiguities found while reading the brief, with the decision taken for each.
 
 | # | Ambiguity | Decision (proposed) |
 |---|---|---|
