@@ -1,0 +1,116 @@
+"""Types the money core passes around.
+
+Money is an exact Decimal in EGP. These are plain frozen dataclasses, one per
+row shape the core reads or returns; nothing here talks to a database.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from enum import Enum
+from uuid import UUID
+
+from src.billers.interface import DEFAULT_DEADLINE_SECONDS
+
+CURRENCY = "EGP"
+
+
+class PaymentState(str, Enum):
+    INITIATED = "INITIATED"
+    FUNDS_HELD = "FUNDS_HELD"
+    SENT_TO_BILLER = "SENT_TO_BILLER"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+    REJECTED = "REJECTED"
+    REFUNDED = "REFUNDED"
+
+
+class RefundStatus(str, Enum):
+    REQUESTED = "REQUESTED"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    PAID = "PAID"
+
+
+@dataclass(frozen=True)
+class Payment:  # one row of payments, no joins
+    id: UUID
+    reference: str
+    idempotency_key: str
+    customer_id: UUID
+    agent_id: UUID | None
+    service_id: UUID
+    account: str
+    amount: Decimal
+    fee: Decimal
+    total: Decimal
+    currency: str
+    state: PaymentState
+    biller_reference: str | None
+    error_code: str | None
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class NewPayment:
+    """One create request, already validated by the API layer."""
+
+    customer_id: UUID
+    service_id: UUID
+    amount: Decimal
+    account: str
+    idempotency_key: str
+    request_hash: str
+    agent_id: UUID | None = None
+    # per call, from the caller
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS
+
+
+@dataclass(frozen=True)
+class CreateResult:
+    payment: Payment
+    replayed: bool  # the key was already used
+
+
+@dataclass(frozen=True)
+class WalletBalance:
+    available: Decimal
+    held: Decimal
+    total: Decimal
+
+
+@dataclass(frozen=True)
+class PaymentEvent:
+    """One row of payment_events: a state change and why."""
+
+    id: UUID
+    payment_id: UUID
+    from_state: PaymentState | None
+    to_state: PaymentState
+    reason: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Refund:
+    """One row of refunds."""
+
+    id: UUID
+    payment_id: UUID
+    amount: Decimal
+    status: RefundStatus
+    reason: str
+    approved_by: UUID | None
+    requested_at: datetime
+    decided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class CallbackResult:
+    duplicate: bool
+    payment: Payment | None  # None: unknown reference
