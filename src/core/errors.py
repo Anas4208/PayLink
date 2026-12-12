@@ -1,0 +1,39 @@
+"""Refusals the money core raises.
+
+Each one maps to an HTTP status in the API layer; that mapping lives with the
+API, not here.
+"""
+
+from __future__ import annotations
+
+
+class CoreError(Exception):
+    """Base for every refusal the core raises."""
+
+
+class ValidationError(CoreError):
+    """Amount outside the range, inactive biller."""
+
+
+class NotFoundError(CoreError):
+    """No such payment, service or wallet."""
+
+
+class IdempotencyConflict(CoreError):
+    """Same key, different request body."""
+
+
+class InsufficientFunds(CoreError):
+    """Available balance below the total."""
+
+
+class InvalidTransition(CoreError):
+    """The event is not allowed from this state."""
+
+
+class AccountBlocked(CoreError):
+    """Blocked, or blocked_until in the future."""
+
+
+class LimitExceeded(CoreError):
+    """Single-payment or daily limit."""
