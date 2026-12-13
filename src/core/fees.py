@@ -8,7 +8,11 @@ decimals, round half up.
 
 A rule is one fee_rules row (db/migrations/0001_money_core.sql): kind says
 which shape params has, and promo_start / promo_end make the fee 0 inside those
-dates. Each shape is one FeeStrategy from docs/design/class-diagram.mmd.
+dates. Each shape is one FeeStrategy from docs/design/class-diagram.mmd. When a
+service has several rows, select_fee_rule picks the one that prices a payment,
+following the two decisions from Anas's review on 13 Dec: a promotion must have
+an end date, an exact service row beats an all-services row, and the later
+effective start date wins among equally specific rows.
 
 The module is pure. It reads no database, calls no biller, and the date it
 judges a promotion against is passed in. Commission is credited only when a
@@ -21,12 +25,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 __all__ = [
     "AGENT_COMMISSION_RATE",
     "MONEY_QUANTUM",
+    "AmbiguousFeeRule",
     "FeeQuote",
     "FeeRule",
     "FeeRuleError",
@@ -39,6 +44,7 @@ __all__ = [
     "commission_for",
     "quote_fee",
     "round_money",
+    "select_fee_rule",
 ]
 
 MONEY_QUANTUM = Decimal("0.01")  # EGP has two decimals, and no fee is finer
@@ -52,6 +58,15 @@ class FeeRuleError(ValueError):
     A configuration fault, not a refusal of a customer's request: nothing a
     customer sends can produce one, so it is a plain ValueError and not a
     CoreError.
+    """
+
+
+class AmbiguousFeeRule(FeeRuleError):
+    """Two fee_rules rows are equally specific and start on the same day.
+
+    Nothing in the spec or in Anas's review decides between them, so the engine
+    refuses rather than picking one: the tie-break after the effective start
+    date is undecided.
     """
 
 
@@ -153,8 +168,9 @@ class TieredFee(FeeStrategy):
 class PromotionFee(FeeStrategy):
     """Fee 0 between two dates, the wrapped fee outside them.
 
-    A missing start means "from the beginning", a missing end means "for good".
-    A rule with neither is not a promotion and is never wrapped.
+    The end date is required: a promotion that never ends is refused when the
+    rule is built. A missing start means "from the beginning". A rule with no
+    promo dates at all is a standing fee, not a promotion, and is never wrapped.
     """
 
     def __init__(
@@ -229,12 +245,19 @@ _RULE_BUILDERS: dict[str, Callable[[Mapping[str, object]], FeeStrategy]] = {
 
 @dataclass(frozen=True)
 class FeeRule:
-    """One fee_rules row. kind picks the shape of params."""
+    """One fee_rules row. kind picks the shape of params.
+
+    service_id None means the row applies to every service. effective_from is
+    the day the row starts applying; None means it always has, and the row's
+    created_at stands in until the table grows a column of its own.
+    """
 
     kind: str
     params: Mapping[str, object]
     promo_start: date | None = None
     promo_end: date | None = None
+    service_id: str | None = None
+    effective_from: date | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> FeeRule:
@@ -242,8 +265,10 @@ class FeeRule:
         return cls(
             kind=str(row["kind"]).strip().upper(),
             params=row["params"] or {},
-            promo_start=row.get("promo_start"),
-            promo_end=row.get("promo_end"),
+            promo_start=_as_date(row.get("promo_start")),
+            promo_end=_as_date(row.get("promo_end")),
+            service_id=None if row.get("service_id") is None else str(row["service_id"]),
+            effective_from=_as_date(row.get("effective_from") or row.get("created_at")),
         )
 
     @property
@@ -252,6 +277,11 @@ class FeeRule:
 
     def strategy(self, *, today: date | None = None) -> FeeStrategy:
         """The strategy for this row, with the promotion wrapped around it."""
+        if self.promo_start is not None and self.promo_end is None:
+            raise FeeRuleError(
+                "a promotion must end: set promo_end, or leave both promo dates "
+                "empty for a standing fee"
+            )
         try:
             build = _RULE_BUILDERS[self.kind]
         except KeyError:
@@ -272,6 +302,55 @@ def quote_fee(amount: Decimal, rule: FeeRule, *, today: date | None = None) -> F
         raise ValueError(f"amount cannot be negative: {amount}")
     fee = rule.strategy(today=today).calculate(amount)
     return FeeQuote(amount=amount, fee=fee, total=amount + fee)
+
+
+def _as_date(value: object) -> date | None:
+    """A date from a date, a timestamp or an ISO string, as psycopg returns them."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            pass
+    raise FeeRuleError(f"not a date: {value!r}")
+
+
+def select_fee_rule(
+    rules: Sequence[FeeRule], *, service_id: str, today: date | None = None
+) -> FeeRule:
+    """Which of the fee_rules rows prices a payment for this service today.
+
+    An exact service row beats an all-services row, then the later effective
+    start date wins. Two rows that tie on both are refused as ambiguous.
+    """
+    day = today if today is not None else date.today()
+    candidates = [
+        rule
+        for rule in rules
+        if rule.service_id in (None, service_id)
+        and (rule.effective_from is None or rule.effective_from <= day)
+    ]
+    if not candidates:
+        raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
+    exact = [rule for rule in candidates if rule.service_id == service_id]
+    pool = exact or candidates
+    latest = max(
+        (rule.effective_from for rule in pool if rule.effective_from is not None),
+        default=None,
+    )
+    winners = [rule for rule in pool if rule.effective_from == latest]
+    if len(winners) > 1:
+        raise AmbiguousFeeRule(
+            f"{len(winners)} fee rules for service {service_id!r} start on {latest} "
+            "and nothing decides between them: the tie-break after the effective "
+            "start date is undecided"
+        )
+    return winners[0]
 
 
 def commission_for(fee: Decimal) -> Decimal:
