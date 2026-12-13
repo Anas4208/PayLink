@@ -51,7 +51,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import Notifier, default_notifier, payment_processing
+from src.notifications import Message, Notifier, default_notifier, payment_processing
 
 logger = logging.getLogger(__name__)
 
@@ -893,6 +893,18 @@ def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:
     return row["phone"]
 
 
+def _processing_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
+    """What this payment needs the customer to hear, or nothing.
+
+    Built inside the payment's transaction, because it needs the customer's
+    phone, and sent outside it, because a provider must never hold a transaction
+    open.
+    """
+    if payment.state is not PaymentState.UNKNOWN:
+        return None
+    return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
+
+
 def pay_bill(
     conn: psycopg.Connection,
     cmd: NewPayment,
@@ -955,12 +967,8 @@ def pay_bill(
             # A callback arrived while the biller call was in flight and already
             # decided this payment.
             payment = get_payment(conn, payment_id=payment.id)
-        phone = (
-            _customer_phone(conn, payment.customer_id)
-            if payment.state is PaymentState.UNKNOWN
-            else None
-        )
+        notice = _processing_notice(conn, payment)
 
-    if phone is not None:
-        (notifier or default_notifier()).notify(payment_processing(payment, to=phone))
+    if notice is not None:
+        (notifier or default_notifier()).notify(notice)
     return payment
