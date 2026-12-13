@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import psycopg
+import pytest
 from conftest import (
     AMOUNT,
     FEE,
@@ -247,6 +249,13 @@ def test_poll_due_counts_a_payment_it_gave_up_on(conn, seeded, make_payment):
 
 
 # --- the entry point --------------------------------------------------------
+
+
+def test_poll_due_refuses_a_connection_that_would_never_commit(db_url, seeded, make_payment):
+    make_payment()
+    with psycopg.connect(db_url) as plain:
+        with pytest.raises(ValueError, match="autocommit"):
+            polling.poll_due(plain, {"TOPUPNET": ScriptedBiller({})})
 
 
 def test_poll_main_runs_one_pass(monkeypatch, capsys, conn, seeded, make_payment, db_url):
