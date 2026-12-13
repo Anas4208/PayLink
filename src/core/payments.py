@@ -51,6 +51,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
+from src.notifications import Notifier, default_notifier, payment_processing
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,11 @@ CENT = Decimal("0.01")
 COMMISSION_RATE = Decimal("0.40")  # 40% of the fee, to the agent that sold it
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
+
+# What a payment that nobody answered is marked with, so support can tell a biller
+# that was too slow from one that could not be reached at all.
+TIMEOUT_ERROR_CODE = "BILLER_TIMEOUT"
+UNAVAILABLE_ERROR_CODE = "BILLER_UNAVAILABLE"
 
 # The re-query rungs, in minutes from the previous answer. src/core/polling.py
 # drives them; the last rung is the last automatic attempt before the
@@ -536,7 +542,12 @@ def apply_biller_outcome(
     _require_state(payment, NOT_FOUND_STATES, result.outcome)
     payment = _write_biller_reference(conn, payment, result)
     return _transition(
-        conn, payment, PaymentState.UNKNOWN, result.error_message or "the biller has no record of it"
+        conn,
+        payment,
+        PaymentState.UNKNOWN,
+        result.error_message or "the biller has no record of it",
+        error_code=result.error_code,
+        error_message=result.error_message,
     )
 
 
@@ -544,13 +555,17 @@ def unknown_result(biller: str, payment: Payment, error: Exception) -> PaymentRe
     """No answer is not an answer.
 
     A timeout or an unreachable biller becomes the outcome that already maps to
-    UNKNOWN, so there is one rule for "we do not know yet" and not two.
+    UNKNOWN, so there is one rule for "we do not know yet" and not two. The code
+    says which of the two it was, because support has to know whether the request
+    may have reached the biller.
     """
+    timed_out = isinstance(error, BillerTimeout)
     return PaymentResult(
         biller=biller,
         reference=payment.reference,
         outcome=BillerOutcome.NOT_FOUND,
         amount=payment.amount,
+        error_code=TIMEOUT_ERROR_CODE if timed_out else UNAVAILABLE_ERROR_CODE,
         error_message=f"{type(error).__name__}: {error}",
     )
 
@@ -871,8 +886,19 @@ def get_wallet_balance(conn: psycopg.Connection, wallet_id: UUID) -> WalletBalan
     return WalletBalance(available=available, held=held, total=available + held)
 
 
+def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:
+    row = _fetchone(conn, "SELECT phone FROM customers WHERE id = %s", (customer_id,))
+    if row is None:
+        raise NotFoundError(f"no customer {customer_id}")
+    return row["phone"]
+
+
 def pay_bill(
-    conn: psycopg.Connection, cmd: NewPayment, biller: BillerInterface
+    conn: psycopg.Connection,
+    cmd: NewPayment,
+    biller: BillerInterface,
+    *,
+    notifier: Notifier | None = None,
 ) -> Payment:
     """The whole path: three transactions, none open across the biller call.
 
@@ -888,6 +914,11 @@ def pay_bill(
     A replayed key returns at step 1, so the biller is never called twice.
     Insufficient funds, a blocked account or a failed check end in
     reject_payment.
+
+    A payment that ends UNKNOWN also tells the customer it is being processed
+    (section 2.7 case 2). That message goes out after the payment is committed
+    and never inside its transaction: a message that cannot be sent must not be
+    able to change a payment.
     """
     created = create_payment(conn, cmd)
     payment = created.payment
@@ -919,8 +950,17 @@ def pay_bill(
 
     with conn.transaction():
         try:
-            return apply_biller_outcome(conn, payment.id, result)
+            payment = apply_biller_outcome(conn, payment.id, result)
         except InvalidTransition:
             # A callback arrived while the biller call was in flight and already
             # decided this payment.
-            return get_payment(conn, payment_id=payment.id)
+            payment = get_payment(conn, payment_id=payment.id)
+        phone = (
+            _customer_phone(conn, payment.customer_id)
+            if payment.state is PaymentState.UNKNOWN
+            else None
+        )
+
+    if phone is not None:
+        (notifier or default_notifier()).notify(payment_processing(payment, to=phone))
+    return payment

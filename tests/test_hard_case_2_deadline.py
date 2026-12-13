@@ -27,13 +27,6 @@ from conftest import (
     payment_state,
     set_next_check,
 )
-from src.notifications import (
-    Message,
-    NotificationError,
-    Notifier,
-    RecordingChannel,
-    Template,
-)
 
 from src.billers import (
     DEFAULT_DEADLINE_SECONDS,
@@ -44,6 +37,13 @@ from src.billers import (
 from src.billers.models import PaymentResult
 from src.core import payments, polling
 from src.core.types import NewPayment, PaymentState
+from src.notifications import (
+    Message,
+    NotificationError,
+    Notifier,
+    RecordingChannel,
+    Template,
+)
 
 SHORT_DEADLINE = 0.05
 
@@ -163,7 +163,7 @@ def test_the_customer_is_told_the_payment_is_being_processed(conn, seeded, notif
     assert message.template is Template.PAYMENT_PROCESSING
     assert message.to == "+201000000001"  # the customer's phone
     assert message.reference == payment.reference
-    assert "processing" in message.body.lower()
+    assert "being processed" in message.body.lower()
 
 
 def test_the_money_stays_held_and_nothing_is_released(conn, seeded, ledger, notifier):
