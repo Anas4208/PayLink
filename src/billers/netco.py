@@ -90,30 +90,37 @@ class NetCoBiller(BillerInterface):
     ) -> PaymentResult:
         row = self._result_for(reference)
         if row is None:
-            return self._answer(
-                reference,
-                BillerOutcome.PENDING,
-                note="still in the batch: no result file lists this reference yet",
+            return self._still_waiting(
+                reference, "still in the batch: no result file lists this reference yet"
             )
 
         status = (row.get("status") or "").strip().upper()
         biller_reference = (row.get("biller_reference") or "").strip() or None
         error_code = (row.get("error_code") or "").strip() or None
         if status in ACCEPTED_STATUSES:
-            return self._answer(reference, BillerOutcome.ACCEPTED, biller_reference=biller_reference)
+            return self._accepted(reference, biller_reference)
         if status in REFUSED_STATUSES:
-            return self._answer(
-                reference,
-                BillerOutcome.REJECTED,
-                biller_reference=biller_reference,
-                error_code=error_code or "NETCO_REFUSED",
-                error_message=f"NetCo refused payment {reference} in its batch result.",
-            )
+            return self._refused(reference, biller_reference, error_code)
         # A status we do not know is not an answer: keep waiting for a better one.
+        return self._still_waiting(reference, f"unrecognised status {status!r} in the batch result")
+
+    def _still_waiting(self, reference: str, note: str) -> PaymentResult:
+        return self._answer(reference, BillerOutcome.PENDING, note=note)
+
+    def _accepted(self, reference: str, biller_reference: str | None) -> PaymentResult:
+        return self._answer(
+            reference, BillerOutcome.ACCEPTED, biller_reference=biller_reference
+        )
+
+    def _refused(
+        self, reference: str, biller_reference: str | None, error_code: str | None
+    ) -> PaymentResult:
         return self._answer(
             reference,
-            BillerOutcome.PENDING,
-            note=f"unrecognised status {status!r} in the batch result",
+            BillerOutcome.REJECTED,
+            biller_reference=biller_reference,
+            error_code=error_code or "NETCO_REFUSED",
+            error_message=f"NetCo refused payment {reference} in its batch result.",
         )
 
     def _answer(
