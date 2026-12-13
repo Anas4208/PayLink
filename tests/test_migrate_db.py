@@ -100,6 +100,13 @@ def test_a_failing_file_leaves_neither_its_table_nor_its_row(scratch, tmp_path):
     assert row[0] == 0
 
 
+def copy_migrations(tmp_path) -> None:
+    """The repo's own migrations in a directory of their own, for a partial run."""
+    source = Path(__file__).resolve().parents[1] / "db" / "migrations"
+    for path in sorted(source.glob("*.sql")):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+
+
 def a_service(conn) -> str:
     """One biller and one service, so a fee_rules row has its foreign keys."""
     biller = conn.execute(
@@ -168,3 +175,57 @@ def test_a_promotion_without_an_end_is_refused_by_the_database(scratch):
                 "VALUES (%s, 'FIXED', %s, CURRENT_DATE)",
                 (service, Jsonb({"fee": "2.50"})),
             )
+
+
+def test_the_migration_stops_when_an_active_service_has_no_fee_rule(scratch, tmp_path):
+    # 0001, a service nobody gave a rule, then 0002: the migration must stop and
+    # name the service rather than leave a service that refuses every payment.
+    copy_migrations(tmp_path)
+    apply([m for m in discover(tmp_path) if m.version == "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        a_service(conn)
+
+    with pytest.raises(psycopg.Error, match="no fee rule"):
+        apply(discover(tmp_path), StringIO())
+
+    with psycopg.connect(db.database_url()) as conn:
+        applied = conn.execute(
+            "SELECT count(*) FROM schema_migrations WHERE version = '0002'"
+        ).fetchone()[0]
+    assert applied == 0
+
+
+def test_the_migration_stops_when_a_promotion_has_no_end(scratch, tmp_path):
+    copy_migrations(tmp_path)
+    apply([m for m in discover(tmp_path) if m.version == "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params, promo_start) "
+            "VALUES (%s, 'FIXED', %s, CURRENT_DATE)",
+            (service, Jsonb({"fee": "2.50"})),
+        )
+
+    with pytest.raises(psycopg.Error, match="promo_end"):
+        apply(discover(tmp_path), StringIO())
+
+
+def test_fee_rules_keeps_only_the_index_the_lookup_needs(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url()) as conn:
+        names = [
+            row[0]
+            for row in conn.execute(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND tablename = 'fee_rules' "
+                "ORDER BY indexname"
+            ).fetchall()
+        ]
+
+    # The composite on (service_id, effective_from) answers every lookup the
+    # engine makes, because service_id is its leading column, so the single
+    # column index 0001 added has nothing left to do.
+    assert names == ["fee_rules_pkey", "fee_rules_service_start_idx"]
