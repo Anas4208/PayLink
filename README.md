@@ -37,6 +37,8 @@ docker compose run --rm migrate python -m scripts.migrate status
 
 To change the schema, add `db/migrations/0002_short_name.sql` (next number, `NNNN_lower_snake_case.sql`) and bring the stack up again. Each file is applied once, in one transaction together with its `schema_migrations` row (version, filename, sha256), so a re-run skips it and a crash leaves both or neither. Never edit, rename or renumber a file that has been applied anywhere: the runner compares the checksum, reports drift and applies nothing, because the fix is a new migration. `0001_money_core.sql` is not edited. The rules are in the docstring of `scripts/migrate.py`.
 
+If a database volume predates the runner (it was created with `psql -f db/migrations/0001_money_core.sql`), the first `up` stops with `relation "customers" already exists`, because nothing recorded that 0001 had run. Run `docker compose down -v` once and bring the stack up again: the volume is disposable development data.
+
 The app reads one variable, `DATABASE_URL`, in `src/core/db.py`, and Compose sets it on both services. Everything else the app needs is in `.env.example`: copy it to `.env` (git-ignored) and fill it in, at least `PAYLINK_TOPUPNET_CALLBACK_SECRET`, or the callback route refuses every callback with a 401.
 
 ## Run locally without Docker
