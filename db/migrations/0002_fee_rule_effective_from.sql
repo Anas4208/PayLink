@@ -17,8 +17,14 @@ ALTER TABLE fee_rules
   ALTER COLUMN effective_from SET NOT NULL,
   ALTER COLUMN effective_from SET DEFAULT CURRENT_DATE;
 
+-- The lookup filters on service_id and orders on effective_from, so this one
+-- composite answers it; 0001's fee_rules_service_idx on (service_id) alone has
+-- nothing left to do and is dropped rather than left to be maintained on every
+-- write for no read.
 CREATE INDEX fee_rules_service_start_idx
   ON fee_rules (service_id, effective_from DESC);
+
+DROP INDEX fee_rules_service_idx;
 
 -- A promotion must end (Anas, 13 Dec). Two things in the data would break the
 -- new rules below, so the migration names them instead of failing obscurely.
@@ -47,11 +53,12 @@ ALTER TABLE fee_rules
   ADD CONSTRAINT fee_rules_promo_must_end_chk
   CHECK (promo_start IS NULL OR promo_end IS NOT NULL);
 
--- This one can be worked around, so it warns instead of stopping. src/core/
--- payments.py used to charge 0.00 for a service with no fee rule. After this
--- branch it refuses instead, because 0.00 is a fee nobody chose. An active
--- service listed here will refuse payments until it gets a rule: add the fee
--- the biller charges, or say in writing that the service is free.
+-- This one stops the migration too. src/core/payments.py used to charge 0.00
+-- for a service with no fee rule; it now refuses, because 0.00 is a fee nobody
+-- chose. Shipping this with an active service that has no rule would mean a
+-- service that takes payments and fails every one of them, so the migration
+-- asks first: add the fee the biller charges, or say in writing that the
+-- service is free and seed an explicit 0.00 rule for it.
 DO $$
 DECLARE offenders text; BEGIN
   SELECT string_agg(s.name, ', ')
@@ -61,8 +68,9 @@ DECLARE offenders text; BEGIN
      AND NOT EXISTS (SELECT 1 FROM fee_rules r WHERE r.service_id = s.id);
 
   IF offenders IS NOT NULL THEN
-    RAISE WARNING
-      'active services with no fee rule (they will refuse payments until one '
-      'is added): %', offenders;
+    RAISE EXCEPTION
+      'active services with no fee rule: %. Add the fee each biller charges, or '
+      'seed an explicit 0.00 rule for a service that is meant to be free, then '
+      'run this migration again.', offenders;
   END IF;
 END $$;
