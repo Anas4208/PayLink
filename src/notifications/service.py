@@ -28,6 +28,35 @@ from src.notifications.retry import RetryPolicy
 logger = logging.getLogger(__name__)
 
 
+class _Outstanding:
+    """How many messages have been handed over but not yet recorded.
+
+    notify() marks one outstanding before the message is queued, and the worker
+    marks it done after the Delivery is appended, so wait_until_idle() cannot
+    return in the gap between the two.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = 0
+        self._idle = threading.Event()
+        self._idle.set()
+
+    def add(self) -> None:
+        with self._lock:
+            self._count += 1
+            self._idle.clear()
+
+    def done(self) -> None:
+        with self._lock:
+            self._count -= 1
+            if self._count == 0:
+                self._idle.set()
+
+    def wait(self, timeout: float) -> bool:
+        return self._idle.wait(timeout)
+
+
 class Notifier:
     """Queues messages, sends them with retries, and keeps the record of each one."""
 
@@ -45,21 +74,17 @@ class Notifier:
         self._worker: threading.Thread | None = None
         self._lock = threading.Lock()
         self._deliveries: list[Delivery] = []
-        self._pending = 0
-        self._idle = threading.Event()
-        self._idle.set()
+        self._outstanding = _Outstanding()
 
     def notify(self, message: Message) -> None:
         """Hand the message over and return. Nothing here waits for a provider."""
-        with self._lock:
-            self._pending += 1
-            self._idle.clear()
+        self._outstanding.add()
         self._start_worker()
         self._queue.put(message)
 
     def wait_until_idle(self, timeout: float = 5.0) -> bool:
         """Block until everything queued so far has a Delivery. For tests and shutdown."""
-        return self._idle.wait(timeout)
+        return self._outstanding.wait(timeout)
 
     @property
     def deliveries(self) -> list[Delivery]:
@@ -95,10 +120,7 @@ class Notifier:
                 with self._lock:
                     self._deliveries.append(delivery)
             finally:
-                with self._lock:
-                    self._pending -= 1
-                    if self._pending == 0:
-                        self._idle.set()
+                self._outstanding.done()
 
     def _deliver(self, message: Message) -> Delivery:
         provider = self.providers.get(message.channel)
@@ -109,11 +131,8 @@ class Notifier:
                 message.template.value,
                 message.to,
             )
-            return Delivery(
-                message=message,
-                status=DeliveryStatus.UNDELIVERED,
-                attempts=0,
-                last_error=f"no provider for {message.channel.value}",
+            return _undelivered(
+                message, attempts=0, error=f"no provider for {message.channel.value}"
             )
 
         last_error: str | None = None
@@ -133,9 +152,7 @@ class Notifier:
                 if attempt < self.policy.attempts:
                     self._sleep(self.policy.delay_for(attempt))
             else:
-                return Delivery(
-                    message=message, status=DeliveryStatus.SENT, attempts=attempt
-                )
+                return _sent(message, attempts=attempt)
 
         logger.warning(
             "message %s to %s is undelivered after %d attempts",
@@ -143,12 +160,22 @@ class Notifier:
             message.to,
             self.policy.attempts,
         )
-        return Delivery(
-            message=message,
-            status=DeliveryStatus.UNDELIVERED,
-            attempts=self.policy.attempts,
-            last_error=last_error,
+        return _undelivered(
+            message, attempts=self.policy.attempts, error=last_error
         )
+
+
+def _sent(message: Message, *, attempts: int) -> Delivery:
+    return Delivery(message=message, status=DeliveryStatus.SENT, attempts=attempts)
+
+
+def _undelivered(message: Message, *, attempts: int, error: str | None) -> Delivery:
+    return Delivery(
+        message=message,
+        status=DeliveryStatus.UNDELIVERED,
+        attempts=attempts,
+        last_error=error,
+    )
 
 
 _default: Notifier | None = None

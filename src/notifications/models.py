@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 from enum import Enum
 
 
+def _now() -> datetime:
+    """One clock for the whole module, so every record is stamped the same way."""
+    return datetime.now(timezone.utc)
+
+
 class ChannelKind(str, Enum):
     """The three channels the brief names (section 3.1): SMS, email and push."""
 
@@ -46,7 +51,7 @@ class Message:
     channel: ChannelKind = ChannelKind.SMS
     subject: str | None = None  # email only
     reference: str | None = None  # the payment it is about, when it is about one
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    created_at: datetime = field(default_factory=_now)
 
 
 @dataclass(frozen=True)
@@ -57,4 +62,4 @@ class Delivery:
     status: DeliveryStatus
     attempts: int = 0
     last_error: str | None = None
-    at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    at: datetime = field(default_factory=_now)
