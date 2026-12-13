@@ -22,16 +22,16 @@ commission_for() says what the commission would be.
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 __all__ = [
     "AGENT_COMMISSION_RATE",
     "MONEY_QUANTUM",
-    "AmbiguousFeeRule",
     "FeeQuote",
     "FeeRule",
     "FeeRuleError",
@@ -42,6 +42,7 @@ __all__ = [
     "Tier",
     "TieredFee",
     "commission_for",
+    "fee_for_service",
     "quote_fee",
     "round_money",
     "select_fee_rule",
@@ -58,15 +59,6 @@ class FeeRuleError(ValueError):
     A configuration fault, not a refusal of a customer's request: nothing a
     customer sends can produce one, so it is a plain ValueError and not a
     CoreError.
-    """
-
-
-class AmbiguousFeeRule(FeeRuleError):
-    """Two fee_rules rows are equally specific and start on the same day.
-
-    Nothing in the spec or in Anas's review decides between them, so the engine
-    refuses rather than picking one: the tie-break after the effective start
-    date is undecided.
     """
 
 
@@ -258,6 +250,7 @@ class FeeRule:
     promo_end: date | None = None
     service_id: str | None = None
     effective_from: date | None = None
+    created_at: datetime | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> FeeRule:
@@ -269,6 +262,7 @@ class FeeRule:
             promo_end=_as_date(row.get("promo_end")),
             service_id=None if row.get("service_id") is None else str(row["service_id"]),
             effective_from=_as_date(row.get("effective_from") or row.get("created_at")),
+            created_at=_as_moment(row.get("created_at")),
         )
 
     @property
@@ -305,7 +299,6 @@ def quote_fee(amount: Decimal, rule: FeeRule, *, today: date | None = None) -> F
 
 
 def _as_date(value: object) -> date | None:
-    """A date from a date, a timestamp or an ISO string, as psycopg returns them."""
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -320,13 +313,31 @@ def _as_date(value: object) -> date | None:
     raise FeeRuleError(f"not a date: {value!r}")
 
 
+def _as_moment(value: object) -> datetime | None:
+    """A timestamp from a datetime, a date or an ISO string."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            pass
+    raise FeeRuleError(f"not a timestamp: {value!r}")
+
+
 def select_fee_rule(
     rules: Sequence[FeeRule], *, service_id: str, today: date | None = None
 ) -> FeeRule:
     """Which of the fee_rules rows prices a payment for this service today.
 
     An exact service row beats an all-services row, then the later effective
-    start date wins. Two rows that tie on both are refused as ambiguous.
+    start date wins. Two rows that tie on both are settled by the row written
+    last, then by a fixed order over their contents, so the answer never
+    depends on the order the rows arrive in.
     """
     day = today if today is not None else date.today()
     candidates = [
@@ -344,13 +355,49 @@ def select_fee_rule(
         default=None,
     )
     winners = [rule for rule in pool if rule.effective_from == latest]
-    if len(winners) > 1:
-        raise AmbiguousFeeRule(
-            f"{len(winners)} fee rules for service {service_id!r} start on {latest} "
-            "and nothing decides between them: the tie-break after the effective "
-            "start date is undecided"
-        )
-    return winners[0]
+    return max(winners, key=_tie_break)
+
+
+def _written_at(rule: FeeRule) -> float:
+    """created_at as a number, so rows written at the same moment compare equal."""
+    if rule.created_at is None:
+        return float("-inf")
+    moment = rule.created_at
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def _contents(rule: FeeRule) -> tuple[str, str, str, str, str]:
+    """A fixed order over a row's own values, for rows written at the same moment."""
+    return (
+        rule.kind,
+        json.dumps(rule.params, sort_keys=True, default=str),
+        "" if rule.promo_start is None else rule.promo_start.isoformat(),
+        "" if rule.promo_end is None else rule.promo_end.isoformat(),
+        "" if rule.service_id is None else rule.service_id,
+    )
+
+
+def _tie_break(rule: FeeRule) -> tuple[float, tuple[str, str, str, str, str]]:
+    """The row written last is the correction; then a fixed order over contents."""
+    return (_written_at(rule), _contents(rule))
+
+
+def fee_for_service(
+    rules: Sequence[FeeRule],
+    *,
+    service_id: str,
+    amount: Decimal,
+    today: date | None = None,
+) -> Decimal:
+    """The fee for one service, amount and day: select_fee_rule then quote_fee.
+
+    The one lookup the API layer and create_payment need. It prices nothing
+    itself, so there is a single place that answers "what does this cost today".
+    """
+    rule = select_fee_rule(rules, service_id=service_id, today=today)
+    return quote_fee(amount, rule, today=today).fee
 
 
 def commission_for(fee: Decimal) -> Decimal:
