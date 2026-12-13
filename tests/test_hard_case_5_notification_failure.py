@@ -19,8 +19,8 @@ from decimal import Decimal
 
 from conftest import (
     AMOUNT,
-    FEE,
-    TOTAL,
+    ELECTROCO_FEE,
+    ELECTROCO_TOTAL,
     event_states,
     fund_wallet,
     payment_row,
@@ -40,7 +40,7 @@ from src.notifications import (
     SmsProvider,
 )
 
-COMMISSION = Decimal("1.50")  # 40% of the 3.75 fee
+COMMISSION = Decimal("1.00")  # 40% of the 2.50 electricity fee
 
 
 def new_payment(seeded, **overrides) -> NewPayment:
@@ -85,7 +85,7 @@ def a_notifier(provider: Channel, *, sleeps: list[float] | None = None):
 
 
 def test_a_payment_completes_even_when_the_sms_provider_is_down(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     sms = SmsProvider(failures=99)
     notifier = a_notifier(sms)
 
@@ -95,7 +95,7 @@ def test_a_payment_completes_even_when_the_sms_provider_is_down(conn, seeded, le
     assert payment.state is PaymentState.COMPLETED
     assert payment_state(conn, payment.id) == PaymentState.COMPLETED.value
     assert ledger(seeded.customer_wallet, "HELD") == Decimal("0.00")
-    assert ledger(seeded.platform_wallet, "AVAILABLE") == FEE
+    assert ledger(seeded.platform_wallet, "AVAILABLE") == ELECTROCO_FEE
     assert ledger(seeded.agent_wallet, "AVAILABLE") == COMMISSION
 
     # And the message was tried four times (the first send plus three retries),
@@ -111,7 +111,7 @@ def test_a_payment_completes_even_when_the_sms_provider_is_down(conn, seeded, le
 
 
 def test_the_receipt_goes_out_when_the_provider_recovers(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     sms = SmsProvider(failures=1)  # down for the first attempt only
     notifier = a_notifier(sms)
 
@@ -127,7 +127,7 @@ def test_the_receipt_goes_out_when_the_provider_recovers(conn, seeded, ledger):
 
 
 def test_the_payment_does_not_wait_for_the_notification(conn, seeded):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     provider = BlockingProvider()
     notifier = a_notifier(provider)
 
@@ -147,7 +147,7 @@ def test_the_payment_does_not_wait_for_the_notification(conn, seeded):
 
 
 def test_an_undelivered_message_leaves_no_trace_on_the_payment(conn, seeded):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     notifier = a_notifier(SmsProvider(failures=99))
 
     payment = payments.pay_bill(conn, new_payment(seeded), ElectroCoBiller(), notifier=notifier)

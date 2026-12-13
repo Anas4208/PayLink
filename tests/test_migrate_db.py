@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date
 from io import StringIO
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
@@ -116,19 +117,27 @@ def test_effective_from_is_filled_in_for_rows_that_do_not_name_one(scratch):
 
     with psycopg.connect(db.database_url(), autocommit=True) as conn:
         service = a_service(conn)
-        effective = conn.execute(
+        # Asked of PostgreSQL, not of Python: the default is the database's
+        # CURRENT_DATE, and the two clocks need not agree.
+        today = conn.execute(
             "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'FIXED', %s) "
-            "RETURNING effective_from",
+            "RETURNING effective_from = CURRENT_DATE",
             (service, Jsonb({"fee": "2.50"})),
         ).fetchone()[0]
 
-    assert effective == date.today()
+    assert today is True
 
 
-def test_an_existing_rule_keeps_the_day_it_was_written(scratch):
-    # 0001 only, then a row that predates effective_from, then the rest.
-    migrations = discover()
-    apply([m for m in migrations if m.version == "0001"], StringIO())
+def test_an_existing_rule_keeps_the_day_it_was_written(scratch, tmp_path):
+    # The runner checks the applied history against the files it is given, so the
+    # two steps get a directory of their own: 0001, then a row that predates
+    # effective_from, then 0002 on top.
+    source = Path(__file__).resolve().parents[1] / "db" / "migrations"
+    for name in ("0001_money_core.sql", "0002_fee_rule_effective_from.sql"):
+        (tmp_path / name).write_bytes((source / name).read_bytes())
+
+    first = [m for m in discover(tmp_path) if m.version == "0001"]
+    apply(first, StringIO())
 
     with psycopg.connect(db.database_url(), autocommit=True) as conn:
         service = a_service(conn)
@@ -138,7 +147,7 @@ def test_an_existing_rule_keeps_the_day_it_was_written(scratch):
             (service, Jsonb({"fee": "2.50"})),
         )
 
-    apply([m for m in migrations if m.version != "0001"], StringIO())
+    apply(discover(tmp_path), StringIO())
 
     with psycopg.connect(db.database_url(), autocommit=True) as conn:
         backfilled = conn.execute(
