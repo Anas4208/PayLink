@@ -1,1 +1,10 @@
 __pycache__/
+
+# Local environment files hold real secrets; .env.example is the template.
+.env
+.env.*
+!.env.example
+
+# Coverage output from pytest --cov, written by the test run.
+.coverage
+htmlcov/

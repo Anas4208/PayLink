@@ -1,0 +1,10 @@
+# Never bake a local .env into the image: the Dockerfile copies the whole tree.
+.env
+.env.*
+
+.git/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

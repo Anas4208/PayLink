@@ -1,11 +1,41 @@
 services:
   app:
     build: .
+    image: paylink
     ports:
       - "8000:8000"
+
+    environment:
+      # Read by src/core/db.py. The host is the compose service name `db`:
+      # inside a container the database is another container, not localhost.
+      # Without this the app starts with no database address at all.
+      DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      # Read by src/api/callbacks.py, from the untracked .env. Empty means no
+      # signature can be verified, so every callback is refused.
+      PAYLINK_TOPUPNET_CALLBACK_SECRET: ${PAYLINK_TOPUPNET_CALLBACK_SECRET:-}
+
     depends_on:
       db:
         condition: service_healthy
+      # The app does not start until the schema is ready, so `docker compose up
+      # --build` on a fresh clone leaves a working database and no manual step.
+      migrate:
+        condition: service_completed_successfully
+
+  # One-shot: applies db/migrations, then exits 0. Re-running it is a no-op.
+  migrate:
+    build: .
+    image: paylink
+    command: ["python", "-m", "scripts.migrate", "up"]
+
+    environment:
+      DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    restart: "no"
 
   db:
     image: postgres:16
