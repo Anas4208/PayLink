@@ -48,12 +48,15 @@ HOLDING_STATES = ("FUNDS_HELD", "SENT_TO_BILLER", "UNKNOWN")
 
 @dataclass(frozen=True)
 class Seeded:
-    """One customer, one agent, their three wallets, and a TOPUPNET service."""
+    """One customer, one agent, their three wallets, an admin, and two services."""
 
     customer_id: UUID
     agent_id: UUID
+    admin_id: UUID
     biller_id: UUID
     service_id: UUID
+    electroco_biller_id: UUID
+    electroco_service_id: UUID
     customer_wallet: UUID
     agent_wallet: UUID
     platform_wallet: UUID
@@ -138,11 +141,33 @@ def seed(conn) -> Seeded:
         "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'PERCENTAGE_MIN', %s)",
         (service_id, Jsonb({"rate": "0.015", "min": "1.00"})),
     )
+    # A second biller, so a test can send a payment through the synchronous
+    # adapter and let the poller find it by service.
+    electroco_biller_id = conn.execute(
+        "INSERT INTO billers (code, name, protocol) "
+        "VALUES ('ELECTROCO', 'ElectroCo', 'REST_JSON') RETURNING id"
+    ).fetchone()[0]
+    electroco_service_id = conn.execute(
+        "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
+        "VALUES (%s, 'Electricity', 5.00, 10000.00) RETURNING id",
+        (electroco_biller_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'PERCENTAGE_MIN', %s)",
+        (electroco_service_id, Jsonb({"rate": "0.015", "min": "1.00"})),
+    )
+    admin_id = conn.execute(
+        "INSERT INTO admin_users (email, role) VALUES (%s, 'SUPPORT') RETURNING id",
+        ("support@paylink.test",),
+    ).fetchone()[0]
     return Seeded(
         customer_id=customer_id,
         agent_id=agent_id,
+        admin_id=admin_id,
         biller_id=biller_id,
         service_id=service_id,
+        electroco_biller_id=electroco_biller_id,
+        electroco_service_id=electroco_service_id,
         customer_wallet=create_wallet(conn, "CUSTOMER", customer_id),
         agent_wallet=create_wallet(conn, "AGENT", agent_id),
         platform_wallet=create_wallet(conn, "PLATFORM", uuid4()),
@@ -241,3 +266,44 @@ def event_states(conn, payment_id: UUID) -> list[str]:
             "SELECT to_state FROM payment_events WHERE payment_id = %s", (payment_id,)
         ).fetchall()
     ]
+
+
+PAYMENT_FIELDS = (
+    "state",
+    "reference",
+    "amount",
+    "fee",
+    "total",
+    "biller_reference",
+    "error_code",
+    "error_message",
+    "next_check_at",
+    "check_attempts",
+)
+
+
+def fund_wallet(conn, wallet_id: UUID, amount: Decimal, entry_type: str = "TOPUP_CARD") -> None:
+    """Money in: the only way a wallet has an AVAILABLE balance to hold."""
+    add_ledger_entry(conn, wallet_id, None, entry_type, "AVAILABLE", amount, "test top-up")
+
+
+def payment_row(conn, payment_id: UUID) -> dict:
+    row = conn.execute(
+        f"SELECT {', '.join(PAYMENT_FIELDS)} FROM payments WHERE id = %s", (payment_id,)
+    ).fetchone()
+    return dict(zip(PAYMENT_FIELDS, row, strict=True))
+
+
+def set_next_check(
+    conn, payment_id: UUID, *, minutes: float, attempts: int = 0
+) -> None:
+    """Put a payment on the re-query clock by hand, for the polling tests."""
+    conn.execute(
+        "UPDATE payments SET next_check_at = now() + make_interval(secs => %s), "
+        "check_attempts = %s WHERE id = %s",
+        (minutes * 60, attempts, payment_id),
+    )
+
+
+def rows(conn, query: str, params: tuple = ()) -> list[tuple]:
+    return conn.execute(query, params).fetchall()
