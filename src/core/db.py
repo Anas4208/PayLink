@@ -23,12 +23,22 @@ class DatabaseNotConfigured(RuntimeError):
 def database_url() -> str:
     url = os.environ.get(DATABASE_URL_ENV, "").strip()
     if not url:
-        raise DatabaseNotConfigured(f"{DATABASE_URL_ENV} is not set")
+        raise DatabaseNotConfigured(
+            f"{DATABASE_URL_ENV} is not set. Compose sets it for the app and migrate "
+            "services; outside Compose copy .env.example to .env, or export it, for "
+            "example: export DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink"
+        )
     return url
 
 
-def connect() -> psycopg.Connection:
-    return psycopg.connect(database_url())
+def connect(*, autocommit: bool = False) -> psycopg.Connection:
+    """One connection to DATABASE_URL.
+
+    ``autocommit=True`` is for the migration runner: it takes a session advisory
+    lock and wraps each migration file in a transaction of its own, so it must
+    not be sitting inside a transaction psycopg opened for it.
+    """
+    return psycopg.connect(database_url(), autocommit=autocommit)
 
 
 def get_connection() -> Iterator[psycopg.Connection]:
