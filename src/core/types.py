@@ -112,5 +112,9 @@ class Refund:
 
 @dataclass(frozen=True)
 class CallbackResult:
-    duplicate: bool
+    """What record_callback did with one delivery."""
+
+    duplicate: bool  # the (biller, event_id) row already existed
     payment: Payment | None  # None: unknown reference
+    applied: bool = True  # False: stored, but the payment did not move
+    reason: str | None = None  # why it did not move: conflict, amount_mismatch

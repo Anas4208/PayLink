@@ -1,34 +1,283 @@
-"""The money core: payment signatures, not yet implemented.
+"""The money core.
 
 Every function takes an open psycopg connection and runs inside one
 ``with conn.transaction():`` block. Money moves and the state change that
 explains it commit together or not at all.
 
-Each body raises NotImplementedError for now. The signatures and the rules in
-the docstrings are what the API layer, the biller adapters and the tests are
-being written against.
+Implemented here: ``create_payment`` (the payment reference and the row it
+lives in), ``apply_biller_outcome`` and ``record_callback`` (the async biller
+callback). The rest still raise NotImplementedError: their signatures and the
+rules in their docstrings are what the API layer, the biller adapters and the
+tests are being written against.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import TYPE_CHECKING
+import logging
+import secrets
+from dataclasses import replace
+from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
 from src.billers.interface import BillerInterface
-from src.billers.models import CallbackEvent, PaymentResult
+from src.billers.models import BillerOutcome, CallbackEvent, PaymentResult
+from src.core.errors import (
+    AccountBlocked,
+    IdempotencyConflict,
+    InvalidTransition,
+    NotFoundError,
+    ReferenceExhausted,
+    ValidationError,
+)
 from src.core.types import (
     CallbackResult,
     CreateResult,
     NewPayment,
     Payment,
     PaymentEvent,
+    PaymentState,
     Refund,
     WalletBalance,
 )
 
-if TYPE_CHECKING:  # psycopg is not a dependency of the skeleton yet
-    import psycopg
+logger = logging.getLogger(__name__)
+
+CENT = Decimal("0.01")
+COMMISSION_RATE = Decimal("0.40")  # 40% of the fee, to the agent that sold it
+REFERENCE_PREFIX = "PL"
+REFERENCE_ATTEMPTS = 3
+
+PAYMENT_COLUMNS = (
+    "id, reference, idempotency_key, customer_id, agent_id, service_id, account, "
+    "amount, fee, total, currency, state, biller_reference, error_code, "
+    "error_message, created_at, updated_at"
+)
+
+# The states a callback can still move. Everything else is terminal, or a bug.
+CALLBACK_STATES = (PaymentState.SENT_TO_BILLER, PaymentState.UNKNOWN)
+# NOT_FOUND only comes back from check_status; the hold stays either way.
+NOT_FOUND_STATES = (
+    PaymentState.FUNDS_HELD,
+    PaymentState.SENT_TO_BILLER,
+    PaymentState.UNKNOWN,
+)
+
+
+# --- rows -------------------------------------------------------------------
+
+
+def _fetchone(conn: psycopg.Connection, query: str, params: tuple = ()) -> dict | None:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(query, params)
+        return cursor.fetchone()
+
+
+def _payment_from_row(row: dict) -> Payment:
+    return Payment(
+        id=row["id"],
+        reference=row["reference"],
+        idempotency_key=row["idempotency_key"],
+        customer_id=row["customer_id"],
+        agent_id=row["agent_id"],
+        service_id=row["service_id"],
+        account=row["account"],
+        amount=row["amount"],
+        fee=row["fee"],
+        total=row["total"],
+        currency=row["currency"],
+        state=PaymentState(row["state"]),
+        biller_reference=row["biller_reference"],
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _lock_payment(conn: psycopg.Connection, payment_id: UUID) -> Payment:
+    """The one payment row a callback holds, locked until the transaction ends."""
+    row = _fetchone(
+        conn, f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE id = %s FOR UPDATE", (payment_id,)
+    )
+    if row is None:
+        raise NotFoundError(f"no payment {payment_id}")
+    return _payment_from_row(row)
+
+
+def _transition(
+    conn: psycopg.Connection,
+    payment: Payment,
+    to_state: PaymentState,
+    reason: str,
+    *,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> Payment:
+    """Move one payment, with the event row that explains the move."""
+    conn.execute(
+        """
+        UPDATE payments
+           SET state = %s,
+               error_code = coalesce(%s, error_code),
+               error_message = coalesce(%s, error_message),
+               updated_at = now()
+         WHERE id = %s
+        """,
+        (to_state.value, error_code, error_message, payment.id),
+    )
+    conn.execute(
+        "INSERT INTO payment_events (payment_id, from_state, to_state, reason) "
+        "VALUES (%s, %s, %s, %s)",
+        (payment.id, payment.state.value, to_state.value, reason),
+    )
+    return replace(payment, state=to_state)
+
+
+def _require_state(payment: Payment, allowed: tuple[PaymentState, ...], outcome: BillerOutcome) -> None:
+    if payment.state not in allowed:
+        raise InvalidTransition(
+            f"{outcome.value} is not allowed from {payment.state.value} "
+            f"on payment {payment.id}"
+        )
+
+
+# --- the payment reference ---------------------------------------------------
+
+
+def _new_reference() -> str:
+    """PL plus 12 uppercase hex characters, from a CSPRNG.
+
+    Nothing about the customer, the account, the amount or the date is encoded,
+    so nothing can leak from it and it cannot enumerate other payments.
+    """
+    return f"{REFERENCE_PREFIX}{secrets.token_hex(6).upper()}"
+
+
+def _insert_payment(
+    conn: psycopg.Connection, cmd: NewPayment, fee: Decimal, total: Decimal
+) -> UUID:
+    """Insert one payment, regenerating only when a reference is already taken."""
+    for _ in range(REFERENCE_ATTEMPTS):
+        reference = _new_reference()
+        try:
+            # A savepoint: a collision must not poison the caller's transaction.
+            with conn.transaction():
+                row = _fetchone(
+                    conn,
+                    """
+                    INSERT INTO payments (reference, idempotency_key, request_hash,
+                                          customer_id, agent_id, service_id, account,
+                                          amount, fee, total, state)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (
+                        reference,
+                        cmd.idempotency_key,
+                        cmd.request_hash,
+                        cmd.customer_id,
+                        cmd.agent_id,
+                        cmd.service_id,
+                        cmd.account,
+                        cmd.amount,
+                        fee,
+                        total,
+                        PaymentState.INITIATED.value,
+                    ),
+                )
+                return row["id"]
+        except psycopg.errors.UniqueViolation as error:
+            if error.diag.constraint_name != "payments_reference_key":
+                raise
+            logger.warning("payment reference %s was already taken; generating another", reference)
+    raise ReferenceExhausted(
+        f"no free payment reference in {REFERENCE_ATTEMPTS} attempts"
+    )
+
+
+def _require_customer(conn: psycopg.Connection, customer_id: UUID) -> None:
+    """The account exists and may pay: not blocked, and not blocked until later."""
+    customer = _fetchone(
+        conn, "SELECT blocked, blocked_until FROM customers WHERE id = %s", (customer_id,)
+    )
+    if customer is None:
+        raise NotFoundError(f"no customer {customer_id}")
+    blocked_until = customer["blocked_until"]
+    if customer["blocked"] or (
+        blocked_until is not None and blocked_until > datetime.now(timezone.utc)
+    ):
+        raise AccountBlocked("this customer account is blocked")
+
+
+def _require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> None:
+    """The service exists, is on, and the amount is inside its range."""
+    service = _fetchone(
+        conn,
+        "SELECT min_amount, max_amount, active FROM biller_services WHERE id = %s",
+        (service_id,),
+    )
+    if service is None:
+        raise NotFoundError(f"no service {service_id}")
+    if not service["active"]:
+        raise ValidationError("this service is not active")
+    if not service["min_amount"] <= amount <= service["max_amount"]:
+        raise ValidationError(
+            f"amount must be between {service['min_amount']} and {service['max_amount']}"
+        )
+
+
+def _fee_for(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> Decimal:
+    """The service's fee for this amount. No rule means no fee."""
+    rule = _fetchone(
+        conn,
+        """
+        SELECT kind, params, promo_start, promo_end
+          FROM fee_rules
+         WHERE service_id = %s
+         ORDER BY created_at DESC
+         LIMIT 1
+        """,
+        (service_id,),
+    )
+    if rule is None:
+        return Decimal("0.00")
+    if _in_promo(rule, date.today()):
+        return Decimal("0.00")
+
+    kind, params = rule["kind"], rule["params"]
+    if kind == "FIXED":
+        fee = Decimal(str(params["fee"]))
+    elif kind == "PERCENTAGE_MIN":
+        fee = max(amount * Decimal(str(params["rate"])), Decimal(str(params["min"])))
+    elif kind == "TIERED":
+        fee = Decimal(str(_tier_fee(params["tiers"], amount)))
+    else:  # the CHECK on fee_rules.kind should make this impossible
+        raise ValidationError(f"unknown fee rule {kind}")
+    return fee.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _in_promo(rule: dict, today: date) -> bool:
+    start, end = rule["promo_start"], rule["promo_end"]
+    if start is None and end is None:
+        return False
+    if start is not None and today < start:
+        return False
+    if end is not None and today > end:
+        return False
+    return True
+
+
+def _tier_fee(tiers: list[dict], amount: Decimal) -> Decimal:
+    for tier in tiers:
+        up_to = tier["up_to"]
+        if up_to is None or amount <= Decimal(str(up_to)):
+            return tier["fee"]
+    return tiers[-1]["fee"]
 
 
 def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
@@ -42,7 +291,267 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
     IdempotencyConflict.
     """
-    raise NotImplementedError
+    with conn.transaction():
+        replay = _fetchone(
+            conn,
+            f"SELECT request_hash, {PAYMENT_COLUMNS} FROM payments "
+            "WHERE customer_id = %s AND idempotency_key = %s",
+            (cmd.customer_id, cmd.idempotency_key),
+        )
+        if replay is not None:
+            if replay["request_hash"] != cmd.request_hash:
+                raise IdempotencyConflict(
+                    "this idempotency key was already used for a different request"
+                )
+            return CreateResult(payment=_payment_from_row(replay), replayed=True)
+
+        _require_customer(conn, cmd.customer_id)
+        _require_service(conn, cmd.service_id, cmd.amount)
+
+        fee = _fee_for(conn, cmd.service_id, cmd.amount)
+        payment_id = _insert_payment(conn, cmd, fee, cmd.amount + fee)
+        _transition(
+            conn,
+            _lock_payment(conn, payment_id),
+            PaymentState.INITIATED,
+            "payment created",
+        )
+        return CreateResult(payment=get_payment(conn, payment_id=payment_id), replayed=False)
+
+
+# --- the biller's answer -----------------------------------------------------
+
+
+def _wallet_id(
+    conn: psycopg.Connection, owner_type: str, owner_id: UUID | None = None
+) -> UUID:
+    if owner_id is None:
+        row = _fetchone(
+            conn,
+            "SELECT id FROM wallets WHERE owner_type = %s ORDER BY created_at LIMIT 1",
+            (owner_type,),
+        )
+    else:
+        row = _fetchone(
+            conn,
+            "SELECT id FROM wallets WHERE owner_type = %s AND owner_id = %s",
+            (owner_type, owner_id),
+        )
+    if row is None:
+        raise NotFoundError(f"no {owner_type} wallet" + (f" for {owner_id}" if owner_id else ""))
+    return row["id"]
+
+
+def _ledger_entry(
+    conn: psycopg.Connection,
+    wallet_id: UUID,
+    payment_id: UUID,
+    entry_type: str,
+    bucket: str,
+    amount: Decimal,
+    reason: str,
+) -> None:
+    if amount == 0:  # the schema refuses a zero row, and a zero fee is real
+        return
+    conn.execute(
+        """
+        INSERT INTO ledger_entries (wallet_id, payment_id, entry_type, bucket, amount, reason)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (wallet_id, payment_id, entry_type, bucket, amount, reason),
+    )
+
+
+def _write_biller_reference(
+    conn: psycopg.Connection, payment: Payment, result: PaymentResult
+) -> Payment:
+    """First write wins: a later answer never overwrites the stored reference."""
+    if result.biller_reference is None:
+        return payment
+    if payment.biller_reference is not None:
+        if payment.biller_reference != result.biller_reference:
+            logger.warning(
+                "payment %s keeps biller_reference %s; the biller sent %s",
+                payment.id,
+                payment.biller_reference,
+                result.biller_reference,
+            )
+        return payment
+    conn.execute(
+        "UPDATE payments SET biller_reference = %s, updated_at = now() WHERE id = %s",
+        (result.biller_reference, payment.id),
+    )
+    return replace(payment, biller_reference=result.biller_reference)
+
+
+def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult) -> Payment:
+    """ACCEPTED: the hold becomes the charge, the fee and the commission land."""
+    payment = _write_biller_reference(conn, payment, result)
+    customer_wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
+    platform_wallet = _wallet_id(conn, "PLATFORM")
+    _ledger_entry(
+        conn, customer_wallet, payment.id, "CHARGE", "HELD", -payment.total, "payment completed"
+    )
+    _ledger_entry(conn, platform_wallet, payment.id, "FEE_INCOME", "AVAILABLE", payment.fee, "fee income")
+    if payment.agent_id is not None:
+        commission = (payment.fee * COMMISSION_RATE).quantize(CENT, rounding=ROUND_HALF_UP)
+        _ledger_entry(
+            conn,
+            _wallet_id(conn, "AGENT", payment.agent_id),
+            payment.id,
+            "COMMISSION",
+            "AVAILABLE",
+            commission,
+            "agent commission",
+        )
+    return _transition(conn, payment, PaymentState.COMPLETED, "the biller accepted the payment")
+
+
+def _release_hold(conn: psycopg.Connection, payment: Payment, reason: str) -> None:
+    """HELD -total, AVAILABLE +total: the only automatic release."""
+    wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
+    _ledger_entry(conn, wallet, payment.id, "HOLD_RELEASE", "HELD", -payment.total, reason)
+    _ledger_entry(conn, wallet, payment.id, "HOLD_RELEASE", "AVAILABLE", payment.total, reason)
+
+
+def apply_biller_outcome(
+    conn: psycopg.Connection, payment_id: UUID, result: PaymentResult
+) -> Payment:
+    """Map BillerOutcome onto the payment.
+
+      ACCEPTED  -> COMPLETED (HELD -total, FEE_INCOME +fee, COMMISSION)
+      PENDING   -> state unchanged, hold stays, waits for the callback
+      REJECTED  -> FAILED, then REFUNDED, hold out
+      NOT_FOUND -> UNKNOWN, hold stays, no refund
+
+    Writes result.biller_reference when it is not None.
+
+    Raises InvalidTransition, NotFoundError.
+    """
+    payment = _lock_payment(conn, payment_id)
+
+    if result.outcome is BillerOutcome.ACCEPTED:
+        _require_state(payment, CALLBACK_STATES, result.outcome)
+        return _complete(conn, payment, result)
+
+    if result.outcome is BillerOutcome.PENDING:
+        _require_state(payment, CALLBACK_STATES, result.outcome)
+        return _write_biller_reference(conn, payment, result)
+
+    if result.outcome is BillerOutcome.REJECTED:
+        _require_state(payment, CALLBACK_STATES, result.outcome)
+        reason = result.error_message or "the biller rejected the payment"
+        _release_hold(conn, payment, reason)
+        payment = _transition(
+            conn,
+            payment,
+            PaymentState.FAILED,
+            reason,
+            error_code=result.error_code,
+            error_message=result.error_message,
+        )
+        return _transition(conn, payment, PaymentState.REFUNDED, reason)
+
+    _require_state(payment, NOT_FOUND_STATES, result.outcome)
+    payment = _write_biller_reference(conn, payment, result)
+    return _transition(
+        conn, payment, PaymentState.UNKNOWN, result.error_message or "the biller has no record of it"
+    )
+
+
+def _payment_result(event: CallbackEvent) -> PaymentResult:
+    return PaymentResult(
+        biller=event.biller,
+        reference=event.reference,
+        outcome=event.outcome,
+        amount=event.amount,
+        biller_reference=event.biller_reference,
+        raw=event.payload,
+    )
+
+
+def _insert_callback(
+    conn: psycopg.Connection, event: CallbackEvent, payment_id: UUID | None
+) -> UUID | None:
+    """The dedupe. No row back means this event was already processed."""
+    row = _fetchone(
+        conn,
+        """
+        INSERT INTO processed_callbacks (biller, event_id, payment_id, outcome, amount, payload)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (biller, event_id) DO NOTHING
+        RETURNING id
+        """,
+        (
+            event.biller,
+            event.event_id,
+            payment_id,
+            event.outcome.value,
+            event.amount,
+            Jsonb(event.payload),
+        ),
+    )
+    return None if row is None else row["id"]
+
+
+def _stored_not_applied(
+    conn: psycopg.Connection, callback_id: UUID, payment: Payment | None, reason: str
+) -> CallbackResult:
+    """Keep the callback row, record why the payment did not move, change nothing else."""
+    conn.execute(
+        "UPDATE processed_callbacks SET payload = payload || %s::jsonb WHERE id = %s",
+        (Jsonb({"applied": False, "reason": reason}), callback_id),
+    )
+    return CallbackResult(duplicate=False, payment=payment, applied=False, reason=reason)
+
+
+def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackResult:
+    """Insert (biller, event_id) into processed_callbacks; on conflict return
+    duplicate=True and change nothing, so a repeated callback is logged by
+    existing.
+
+    Otherwise apply the outcome to the payment found by event.reference.
+    Raises NotFoundError when the reference is unknown; the callback row is
+    stored either way.
+    """
+    unknown = False
+    result: CallbackResult
+
+    with conn.transaction():
+        found = _fetchone(
+            conn, f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE reference = %s", (event.reference,)
+        )
+        payment = None if found is None else _payment_from_row(found)
+        callback_id = _insert_callback(conn, event, None if payment is None else payment.id)
+
+        if callback_id is None:
+            # The first delivery already decided this event. Its body is the record.
+            result = CallbackResult(
+                duplicate=True, payment=payment, applied=False, reason="duplicate"
+            )
+        elif payment is None:
+            unknown = True
+            result = _stored_not_applied(conn, callback_id, None, "unknown_reference")
+        elif event.amount != payment.amount:
+            result = _stored_not_applied(conn, callback_id, payment, "amount_mismatch")
+        else:
+            try:
+                # A savepoint, so a refused transition keeps the callback row.
+                with conn.transaction():
+                    applied = apply_biller_outcome(conn, payment.id, _payment_result(event))
+            except InvalidTransition:
+                result = _stored_not_applied(
+                    conn, callback_id, _lock_payment(conn, payment.id), "conflict"
+                )
+            else:
+                result = CallbackResult(duplicate=False, payment=applied, applied=True)
+
+    if unknown:
+        raise NotFoundError(f"no payment with reference {event.reference}")
+    return result
+
+
+# --- not implemented yet -----------------------------------------------------
 
 
 def hold_funds(conn: psycopg.Connection, payment_id: UUID) -> Payment:
@@ -77,35 +586,6 @@ def mark_sent(conn: psycopg.Connection, payment_id: UUID) -> Payment:
     """FUNDS_HELD -> SENT_TO_BILLER, immediately before the biller call.
 
     Raises InvalidTransition, NotFoundError.
-    """
-    raise NotImplementedError
-
-
-def apply_biller_outcome(
-    conn: psycopg.Connection, payment_id: UUID, result: PaymentResult
-) -> Payment:
-    """Map BillerOutcome onto the payment.
-
-      ACCEPTED  -> COMPLETED (HELD -total, FEE_INCOME +fee, COMMISSION)
-      PENDING   -> state unchanged, hold stays, waits for the callback
-      REJECTED  -> FAILED, then REFUNDED, hold out
-      NOT_FOUND -> UNKNOWN, hold stays, no refund
-
-    Writes result.biller_reference when it is not None.
-
-    Raises InvalidTransition, NotFoundError.
-    """
-    raise NotImplementedError
-
-
-def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackResult:
-    """Insert (biller, event_id) into processed_callbacks; on conflict return
-    duplicate=True and change nothing, so a repeated callback is logged by
-    existing.
-
-    Otherwise apply the outcome to the payment found by event.reference.
-    Raises NotFoundError when the reference is unknown; the callback row is
-    stored either way.
     """
     raise NotImplementedError
 
@@ -153,7 +633,19 @@ def get_payment(
 
     Raises NotFoundError.
     """
-    raise NotImplementedError
+    if reference is None and payment_id is None:
+        raise ValidationError("get_payment needs a reference or a payment_id")
+    if payment_id is not None:
+        row = _fetchone(
+            conn, f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE id = %s", (payment_id,)
+        )
+    else:
+        row = _fetchone(
+            conn, f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE reference = %s", (reference,)
+        )
+    if row is None:
+        raise NotFoundError("no such payment")
+    return _payment_from_row(row)
 
 
 def get_payment_history(

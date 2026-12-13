@@ -1,0 +1,243 @@
+"""Fixtures for the tests that need a real Postgres.
+
+These tests run only against the database named in PAYLINK_TEST_DATABASE_URL,
+and only when db/migrations/0001_money_core.sql has already been applied to it.
+They never create a table or patch a schema of their own: the migration layout
+and the DATABASE_URL wiring are still open (docs/design/money-core-schema-proposal.md,
+open points 1 and 6), so a missing database skips with the reason instead.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Callable
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+TEST_DATABASE_URL_ENV = "PAYLINK_TEST_DATABASE_URL"
+
+# The worked example from the spec: a 250.00 EGP top-up, fee 1.5% with a 1 EGP
+# minimum, so fee 3.75 and total 253.75.
+AMOUNT = Decimal("250.00")
+FEE = Decimal("3.75")
+TOTAL = AMOUNT + FEE
+REFERENCE = "PL7F3A9C2E4B18"
+
+TABLES = (
+    "processed_callbacks",
+    "ledger_entries",
+    "payment_events",
+    "refunds",
+    "payments",
+    "fee_rules",
+    "biller_services",
+    "billers",
+    "wallets",
+    "agents",
+    "customers",
+    "admin_users",
+)
+
+HOLDING_STATES = ("FUNDS_HELD", "SENT_TO_BILLER", "UNKNOWN")
+
+
+@dataclass(frozen=True)
+class Seeded:
+    """One customer, one agent, their three wallets, and a TOPUPNET service."""
+
+    customer_id: UUID
+    agent_id: UUID
+    biller_id: UUID
+    service_id: UUID
+    customer_wallet: UUID
+    agent_wallet: UUID
+    platform_wallet: UUID
+
+
+@pytest.fixture(scope="session")
+def db_url() -> str:
+    url = os.environ.get(TEST_DATABASE_URL_ENV, "").strip()
+    if not url:
+        pytest.skip(
+            f"{TEST_DATABASE_URL_ENV} is not set: these tests need a Postgres with "
+            "db/migrations/0001_money_core.sql applied"
+        )
+    return url
+
+
+@pytest.fixture()
+def conn(db_url: str):
+    """A clean database for one test: every table truncated, then the test runs."""
+    try:
+        connection = psycopg.connect(db_url, autocommit=True)
+    except psycopg.OperationalError as error:  # pragma: no cover - environment
+        pytest.skip(f"cannot connect to {TEST_DATABASE_URL_ENV}: {error}")
+    with connection:
+        for table in ("payments", "processed_callbacks", "ledger_entries", "wallets"):
+            present = connection.execute(
+                "SELECT to_regclass(%s)", (f"public.{table}",)
+            ).fetchone()[0]
+            if present is None:
+                pytest.skip(
+                    f"public.{table} is missing: apply "
+                    "db/migrations/0001_money_core.sql to the test database"
+                )
+        connection.execute(f"TRUNCATE {', '.join(TABLES)} CASCADE")
+        yield connection
+
+
+@pytest.fixture()
+def seeded(conn) -> Seeded:
+    return seed(conn)
+
+
+@pytest.fixture()
+def make_payment(conn, seeded) -> Callable[..., UUID]:
+    """Insert one payment in a chosen state, with its hold already written."""
+
+    def _make(**kwargs) -> UUID:
+        return create_test_payment(conn, seeded, **kwargs)
+
+    return _make
+
+
+@pytest.fixture()
+def ledger(conn) -> Callable[[UUID, str], Decimal]:
+    """The balance of one wallet and bucket, summed from the ledger."""
+
+    def _balance(wallet_id: UUID, bucket: str) -> Decimal:
+        return ledger_balance(conn, wallet_id, bucket)
+
+    return _balance
+
+
+def seed(conn) -> Seeded:
+    customer_id = conn.execute(
+        "INSERT INTO customers (phone, password_hash) VALUES (%s, %s) RETURNING id",
+        ("+201000000001", "not-a-real-hash"),
+    ).fetchone()[0]
+    agent_id = conn.execute(
+        "INSERT INTO agents (name, phone) VALUES (%s, %s) RETURNING id",
+        ("Agent One", "+201000000002"),
+    ).fetchone()[0]
+    biller_id = conn.execute(
+        "INSERT INTO billers (code, name, protocol) "
+        "VALUES ('TOPUPNET', 'TopUpNet', 'REST_ASYNC') RETURNING id"
+    ).fetchone()[0]
+    service_id = conn.execute(
+        "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
+        "VALUES (%s, 'Mobile top-up', 5.00, 10000.00) RETURNING id",
+        (biller_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'PERCENTAGE_MIN', %s)",
+        (service_id, Jsonb({"rate": "0.015", "min": "1.00"})),
+    )
+    return Seeded(
+        customer_id=customer_id,
+        agent_id=agent_id,
+        biller_id=biller_id,
+        service_id=service_id,
+        customer_wallet=create_wallet(conn, "CUSTOMER", customer_id),
+        agent_wallet=create_wallet(conn, "AGENT", agent_id),
+        platform_wallet=create_wallet(conn, "PLATFORM", uuid4()),
+    )
+
+
+def create_wallet(conn, owner_type: str, owner_id: UUID) -> UUID:
+    return conn.execute(
+        "INSERT INTO wallets (owner_type, owner_id) VALUES (%s, %s) RETURNING id",
+        (owner_type, owner_id),
+    ).fetchone()[0]
+
+
+def create_test_payment(
+    conn,
+    seeded: Seeded,
+    *,
+    state: str = "SENT_TO_BILLER",
+    reference: str = REFERENCE,
+    amount: Decimal = AMOUNT,
+    fee: Decimal = FEE,
+    with_agent: bool = True,
+) -> UUID:
+    """One payment row in the given state, with the hold the state implies."""
+    payment_id = conn.execute(
+        """
+        INSERT INTO payments (reference, idempotency_key, request_hash, customer_id,
+                              agent_id, service_id, account, amount, fee, total, state)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id
+        """,
+        (
+            reference,
+            f"key-{reference}",
+            "hash",
+            seeded.customer_id,
+            seeded.agent_id if with_agent else None,
+            seeded.service_id,
+            "01001234567",
+            amount,
+            fee,
+            amount + fee,
+            state,
+        ),
+    ).fetchone()[0]
+    if state in HOLDING_STATES:
+        add_ledger_entry(
+            conn, seeded.customer_wallet, payment_id, "HOLD", "AVAILABLE", -(amount + fee)
+        )
+        add_ledger_entry(
+            conn, seeded.customer_wallet, payment_id, "HOLD", "HELD", amount + fee
+        )
+    return payment_id
+
+
+def add_ledger_entry(
+    conn,
+    wallet_id: UUID,
+    payment_id: UUID | None,
+    entry_type: str,
+    bucket: str,
+    amount: Decimal,
+    reason: str = "test",
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO ledger_entries (wallet_id, payment_id, entry_type, bucket, amount, reason)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (wallet_id, payment_id, entry_type, bucket, amount, reason),
+    )
+
+
+def ledger_balance(conn, wallet_id: UUID, bucket: str) -> Decimal:
+    return conn.execute(
+        "SELECT coalesce(sum(amount), 0) FROM ledger_entries "
+        "WHERE wallet_id = %s AND bucket = %s",
+        (wallet_id, bucket),
+    ).fetchone()[0]
+
+
+def count(conn, table: str) -> int:
+    return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def payment_state(conn, payment_id: UUID) -> str:
+    return conn.execute(
+        "SELECT state FROM payments WHERE id = %s", (payment_id,)
+    ).fetchone()[0]
+
+
+def event_states(conn, payment_id: UUID) -> list[str]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT to_state FROM payment_events WHERE payment_id = %s", (payment_id,)
+        ).fetchall()
+    ]
