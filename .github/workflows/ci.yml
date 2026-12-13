@@ -32,6 +32,9 @@ jobs:
       POSTGRES_HOST: localhost
       POSTGRES_PORT: "5432"
       DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+      # The database the tests use. Without it every test in conftest.py skips
+      # with a reason, which is how this job used to report 27 tests "passing".
+      PAYLINK_TEST_DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
 
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +49,7 @@ jobs:
         run: ruff check --select E4,E7,E9,F,I .
 
       - name: Build
-        run: python -m compileall src
+        run: python -m compileall src scripts
 
       - name: Wait for Postgres
         run: |
@@ -89,8 +92,36 @@ jobs:
           print("DATABASE_URL is set and Postgres accepts connections")
           PY
 
+      - name: Apply migrations
+        run: |
+          python -m scripts.migrate up
+          python -m scripts.migrate status
+
       - name: Test
-        run: python -m pytest
+        run: >-
+          python -m pytest
+          --cov=src --cov=scripts
+          --cov-report=term-missing
+          --cov-fail-under=70
+          --junitxml=/tmp/pytest.xml
+
+      # The database tests skip themselves when PAYLINK_TEST_DATABASE_URL is
+      # unset or the schema is missing. That must fail the job, not turn it
+      # green with 27 skips.
+      - name: Fail if any test was skipped
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/pytest.xml").getroot()
+          cases = list(root.iter("testcase"))
+          skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+          assert not skipped, (
+              f"{len(skipped)} of {len(cases)} tests were skipped; the database tests "
+              f"must run against the Postgres service: {skipped}"
+          )
+          print(f"{len(cases)} tests ran, none skipped")
+          PY
 
   docker:
     runs-on: ubuntu-latest
