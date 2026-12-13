@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-from seed_data import SEED_SERVICES
+from seed_data import SEED_SERVICES, biller_of
 
 TEST_DATABASE_URL_ENV = "PAYLINK_TEST_DATABASE_URL"
 
@@ -139,9 +139,10 @@ def seed(conn) -> Seeded:
     billers: dict[str, UUID] = {}
     services: dict[str, UUID] = {}
     for service in SEED_SERVICES:
+        biller = biller_of(service.biller_code)
         billers[service.biller_code] = conn.execute(
             "INSERT INTO billers (code, name, protocol) VALUES (%s, %s, %s) RETURNING id",
-            (service.biller_code, service.biller_name, service.protocol),
+            (biller.code, biller.name, biller.protocol),
         ).fetchone()[0]
         services[service.biller_code] = conn.execute(
             "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
