@@ -20,6 +20,7 @@ from conftest import (
     event_states,
     payment_state,
 )
+from psycopg.types.json import Jsonb
 
 from src.billers.models import BillerOutcome, CallbackEvent
 from src.core import payments
@@ -28,6 +29,7 @@ from src.core.errors import (
     NotFoundError,
     ReferenceExhausted,
 )
+from src.core.fees import FeeRuleError
 from src.core.types import NewPayment, PaymentState
 
 REFERENCE_SHAPE = re.compile(r"PL[0-9A-F]{12}")
@@ -373,3 +375,68 @@ def test_a_stored_biller_reference_is_never_overwritten(conn, seeded, make_payme
     assert conn.execute(
         "SELECT biller_reference FROM payments WHERE id = %s", (payment_id,)
     ).fetchone()[0] == "TU-F093C93015"
+
+
+# --- the fee comes from the fee engine, not a second copy of the rules ------
+
+
+def test_create_payment_charges_zero_inside_a_promo_that_started_before_the_rule(
+    conn, seeded
+):
+    # The promotion row was written a day ago, so a "latest row wins" query picks
+    # the standing 3.00 rule written after it. The promotion still covers today,
+    # so the payment carries no fee.
+    conn.execute(
+        "UPDATE fee_rules SET effective_from = CURRENT_DATE - 365 WHERE service_id = %s",
+        (seeded.service_id,),
+    )
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params, promo_start, promo_end, "
+        "effective_from, created_at) VALUES (%s, 'FIXED', %s, CURRENT_DATE - 30, "
+        "CURRENT_DATE + 1, CURRENT_DATE - 30, now() - interval '1 day')",
+        (seeded.service_id, Jsonb({"fee": "2.50"})),
+    )
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params, effective_from) "
+        "VALUES (%s, 'FIXED', %s, CURRENT_DATE - 1)",
+        (seeded.service_id, Jsonb({"fee": "3.00"})),
+    )
+
+    result = payments.create_payment(conn, new_payment(seeded))
+
+    assert result.payment.fee == Decimal("0.00")
+    assert result.payment.total == AMOUNT
+
+
+def test_create_payment_reads_the_effective_start_not_the_row_creation_order(
+    conn, seeded
+):
+    # Written last but effective earlier, so it does not win: 2.50 applies, not
+    # the 4.00 row that a "latest row wins" query would have picked.
+    conn.execute(
+        "UPDATE fee_rules SET effective_from = CURRENT_DATE - 365 WHERE service_id = %s",
+        (seeded.service_id,),
+    )
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params, effective_from) "
+        "VALUES (%s, 'FIXED', %s, CURRENT_DATE - 1)",
+        (seeded.service_id, Jsonb({"fee": "2.50"})),
+    )
+    conn.execute(
+        "INSERT INTO fee_rules (service_id, kind, params, effective_from) "
+        "VALUES (%s, 'FIXED', %s, CURRENT_DATE - 5)",
+        (seeded.service_id, Jsonb({"fee": "4.00"})),
+    )
+
+    result = payments.create_payment(conn, new_payment(seeded))
+
+    assert result.payment.fee == Decimal("2.50")
+
+
+def test_create_payment_refuses_a_service_with_no_fee_rule(conn, seeded):
+    # A missing rule is a configuration fault. Charging 0.00 for it would
+    # under-collect silently, which is what the inline lookup used to do.
+    conn.execute("DELETE FROM fee_rules WHERE service_id = %s", (seeded.service_id,))
+
+    with pytest.raises(FeeRuleError, match="no fee rule"):
+        payments.create_payment(conn, new_payment(seeded))

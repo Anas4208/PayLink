@@ -7,11 +7,13 @@ writes the tables in public.
 
 from __future__ import annotations
 
+from datetime import date
 from io import StringIO
 from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from scripts.migrate import MigrationError, discover, run_up
 from src.core import db
@@ -95,3 +97,65 @@ def test_a_failing_file_leaves_neither_its_table_nor_its_row(scratch, tmp_path):
         assert "scratch_broken" not in tables(conn, scratch)
         row = conn.execute("SELECT count(*) FROM schema_migrations").fetchone()
     assert row[0] == 0
+
+
+def a_service(conn) -> str:
+    """One biller and one service, so a fee_rules row has its foreign keys."""
+    biller = conn.execute(
+        "INSERT INTO billers (code, name, protocol) VALUES ('MIGTEST', 'Mig', 'REST_ASYNC') "
+        "RETURNING id"
+    ).fetchone()[0]
+    return conn.execute(
+        "INSERT INTO biller_services (biller_id, name) VALUES (%s, 'S') RETURNING id",
+        (biller,),
+    ).fetchone()[0]
+
+
+def test_effective_from_is_filled_in_for_rows_that_do_not_name_one(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        effective = conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'FIXED', %s) "
+            "RETURNING effective_from",
+            (service, Jsonb({"fee": "2.50"})),
+        ).fetchone()[0]
+
+    assert effective == date.today()
+
+
+def test_an_existing_rule_keeps_the_day_it_was_written(scratch):
+    # 0001 only, then a row that predates effective_from, then the rest.
+    migrations = discover()
+    apply([m for m in migrations if m.version == "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params, created_at) "
+            "VALUES (%s, 'FIXED', %s, '2026-01-05T10:00:00+00:00')",
+            (service, Jsonb({"fee": "2.50"})),
+        )
+
+    apply([m for m in migrations if m.version != "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        backfilled = conn.execute(
+            "SELECT effective_from FROM fee_rules WHERE service_id = %s", (service,)
+        ).fetchone()[0]
+
+    assert backfilled == date(2026, 1, 5)
+
+
+def test_a_promotion_without_an_end_is_refused_by_the_database(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO fee_rules (service_id, kind, params, promo_start) "
+                "VALUES (%s, 'FIXED', %s, CURRENT_DATE)",
+                (service, Jsonb({"fee": "2.50"})),
+            )
