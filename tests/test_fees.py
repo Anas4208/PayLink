@@ -32,13 +32,14 @@ src/core/fees.py lands.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import logging
+from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
 from src.core.fees import (
-    AGENT_COMMISSION_RATE,
     FeeQuote,
     FeeRule,
     FeeRuleError,
@@ -55,10 +56,36 @@ from src.core.fees import (
 # The rules below are the spec's three fee shapes, written exactly as the
 # params comments next to fee_rules in db/migrations/0001_money_core.sql write
 # them. Electricity and water share one shape.
-ELECTRICITY = FeeRule.from_row({"kind": "FIXED", "params": {"fee": "2.50"}})
-WATER = FeeRule.from_row({"kind": "FIXED", "params": {"fee": "2.50"}})
+ELECTROCO_SERVICE = "svc-electroco-electricity"
+AQUACO_SERVICE = "svc-aquaco-water"
+TOPUPNET_SERVICE = "svc-topupnet-mobile"
+NETCO_SERVICE = "svc-netco-internet"
+
+# fee_rules.service_id is NOT NULL, so every row names its service: the engine
+# has no all-services row to fall back to.
+ELECTRICITY = FeeRule.from_row(
+    {
+        "kind": "FIXED",
+        "params": {"fee": "2.50"},
+        "service_id": ELECTROCO_SERVICE,
+        "effective_from": "2026-01-01",
+    }
+)
+WATER = FeeRule.from_row(
+    {
+        "kind": "FIXED",
+        "params": {"fee": "2.50"},
+        "service_id": AQUACO_SERVICE,
+        "effective_from": "2026-01-01",
+    }
+)
 TOPUP = FeeRule.from_row(
-    {"kind": "PERCENTAGE_MIN", "params": {"rate": "0.015", "min": "1.00"}}
+    {
+        "kind": "PERCENTAGE_MIN",
+        "params": {"rate": "0.015", "min": "1.00"},
+        "service_id": TOPUPNET_SERVICE,
+        "effective_from": "2026-01-01",
+    }
 )
 INTERNET = FeeRule.from_row(
     {
@@ -69,6 +96,8 @@ INTERNET = FeeRule.from_row(
                 {"up_to": None, "fee": "4.00"},
             ]
         },
+        "service_id": NETCO_SERVICE,
+        "effective_from": "2026-01-01",
     }
 )
 
@@ -87,6 +116,8 @@ def promoted(rule: FeeRule, start: date | None, end: date | None) -> FeeRule:
         params=rule.params,
         promo_start=start,
         promo_end=end,
+        service_id=rule.service_id,
+        effective_from=rule.effective_from,
     )
 
 
@@ -279,8 +310,9 @@ def test_the_agent_earns_40_percent_of_the_fee():
     assert commission_for(money("2.50")) == money("1.00")
 
 
-def test_the_commission_rate_is_40_percent():
-    assert AGENT_COMMISSION_RATE == money("0.40")
+def test_commission_on_a_single_piaster_rounds_to_nothing():
+    # 40% of 0.01 is 0.004, not a whole piaster: half up rounds it to 0.00.
+    assert commission_for(money("0.01")) == money("0.00")
 
 
 def test_a_promoted_payment_earns_no_commission():
@@ -297,9 +329,9 @@ def test_commission_is_exact_money_rounded_half_up(fee, commission):
     assert result.as_tuple().exponent == -2
 
 
-@pytest.mark.parametrize("fee", ["0.00", "0.01", "1.00", "2.50", "15.00"])
-def test_commission_never_exceeds_the_fee_it_is_taken_from(fee):
-    assert commission_for(money(fee)) <= money(fee)
+def test_commission_on_the_rounding_edge_is_one_piaster():
+    # 40% of 0.03 is 0.012, so the agent gets 0.01 and never a fraction of one.
+    assert commission_for(money("0.03")) == money("0.01")
 
 
 # --- Refusals: bad input is named, not guessed -----------------------------
@@ -355,6 +387,7 @@ def test_the_rule_reads_the_columns_the_table_has():
         },
         "promo_start": None,
         "promo_end": None,
+        "effective_from": "2026-01-01",
         "created_at": "2026-12-13T00:00:00+02:00",
     }
     assert quote_fee(money("201.00"), FeeRule.from_row(row)).fee == money("4.00")
@@ -369,277 +402,152 @@ def test_a_strategy_only_needs_the_amount():
 
 
 # --- Which rule applies when several match ----------------------------------
-# Anas, 13 Dec: an exact service row beats an all-services row, and the later
-# effective start date wins among equally specific rows. Two more steps settle
-# what is left: a row whose promotion covers the day wins before the start date
-# is compared, so a standing row written later cannot take back a live promo,
-# and after that the row written last wins, then a fixed order over contents.
-# That last part is the engine's proposal, not a rule the team has agreed.
+# Anas, 13 Dec, revised at his second review: a promotion that covers the day
+# wins first, then the row with the latest effective_from. When two rows for one
+# service start the same day the lower fee wins and the engine logs an anomaly,
+# because two rows like that are a data mistake worth looking at.
+# fee_rules.service_id is NOT NULL, so every candidate is a row for this
+# service: there is no all-services row and no specificity fallback.
 
-ELECTROCO_SERVICE = "svc-electroco-electricity"
+DAY = date(2026, 12, 13)
 
 
 def table_rule(
     fee: str,
     *,
-    service_id: str | None = None,
-    effective_from: date | None = None,
-    created_at: datetime | None = None,
+    service_id: str = ELECTROCO_SERVICE,
+    effective_from: date | None = date(2026, 1, 1),
 ) -> FeeRule:
-    """One fee_rules row: service_id None means it applies to every service."""
+    """One fee_rules row for the electricity service, in force since January."""
     return FeeRule(
         kind="FIXED",
         params={"fee": fee},
         service_id=service_id,
         effective_from=effective_from,
-        created_at=created_at,
     )
 
 
-def test_an_exact_service_row_beats_an_all_services_row():
-    everywhere = table_rule("9.00")
-    exact = table_rule("2.50", service_id=ELECTROCO_SERVICE)
-    chosen = select_fee_rule(
-        [everywhere, exact], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    assert chosen is exact
-    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
-        "2.50"
+def choose(
+    rules: Sequence[FeeRule], *, today: date = DAY, amount: str = "350.00"
+) -> FeeRule:
+    return select_fee_rule(
+        rules, service_id=ELECTROCO_SERVICE, amount=money(amount), today=today
     )
 
 
-def test_the_all_services_row_is_used_when_no_exact_row_matches():
-    everywhere = table_rule("9.00")
-    other_service = table_rule("2.50", service_id="svc-aquaco-water")
-    chosen = select_fee_rule(
-        [everywhere, other_service], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    assert chosen is everywhere
+def test_a_row_for_another_service_is_never_used():
+    other = table_rule("9.00", service_id=AQUACO_SERVICE)
+    mine = table_rule("2.50")
+    chosen = choose([other, mine])
+    assert chosen is mine
+    assert quote_fee(money("350.00"), chosen, today=DAY).fee == money("2.50")
 
 
-def test_the_later_effective_start_wins_among_equally_specific_rows():
-    older = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
-    newer = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 12, 1))
-    chosen = select_fee_rule(
-        [older, newer], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
+def test_a_row_for_another_service_alone_leaves_nothing_to_price_with():
+    with pytest.raises(FeeRuleError, match="no fee rule"):
+        choose([table_rule("9.00", service_id=AQUACO_SERVICE)])
+
+
+def test_the_later_effective_start_wins():
+    older = table_rule("4.00", effective_from=date(2026, 1, 1))
+    newer = table_rule("2.50", effective_from=date(2026, 12, 1))
+    chosen = choose([older, newer])
     assert chosen is newer
-    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
-        "3.00"
-    )
+    assert quote_fee(money("350.00"), chosen, today=DAY).fee == money("2.50")
 
 
 def test_a_rule_that_starts_in_the_future_is_not_used_yet():
-    current = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
-    future = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2027, 1, 1))
-    chosen = select_fee_rule(
-        [current, future], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    assert chosen is current
+    older = table_rule("4.00", effective_from=date(2026, 1, 1))
+    later = table_rule("2.50", effective_from=date(2027, 1, 1))
+    assert choose([older, later]) is older
 
 
 def test_a_row_with_no_start_date_is_the_oldest_candidate():
-    undated = table_rule("2.50", service_id=ELECTROCO_SERVICE)
-    dated = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
-    chosen = select_fee_rule(
-        [undated, dated], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    assert chosen is dated
+    undated = table_rule("4.00", effective_from=None)
+    dated = table_rule("2.50", effective_from=date(2026, 1, 1))
+    assert choose([undated, dated]) is dated
 
 
-def test_the_row_written_last_wins_a_tie():
-    # The engine's own proposal, not an agreed team rule: when two rows start the
-    # same day, the one written later is taken as the correction.
-    first = table_rule(
-        "2.50",
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 12, 1),
-        created_at=datetime(2026, 12, 1, 9, 0),
-    )
-    second = table_rule(
-        "3.00",
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 12, 1),
-        created_at=datetime(2026, 12, 1, 10, 0),
-    )
-    assert select_fee_rule(
-        [first, second], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    ).params["fee"] == "3.00"
-    assert select_fee_rule(
-        [second, first], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    ).params["fee"] == "3.00"
-
-
-def test_the_effective_start_decides_before_the_row_creation_time():
-    # The precedence key is effective_from, not created_at: a row that starts
-    # earlier still loses even when it was written afterwards.
-    starts_earlier_written_later = table_rule(
-        "2.50",
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 11, 1),
-        created_at=datetime(2026, 12, 5, 9, 0),
-    )
-    starts_later_written_earlier = table_rule(
-        "3.00",
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 12, 1),
-        created_at=datetime(2026, 12, 1, 9, 0),
-    )
-    chosen = select_fee_rule(
-        [starts_earlier_written_later, starts_later_written_earlier],
-        service_id=ELECTROCO_SERVICE,
-        today=date(2026, 12, 13),
-    )
-    assert chosen is starts_later_written_earlier
-
-
-def test_an_active_promo_wins_over_a_standing_row_written_later():
-    # A promotion that covers the day is a deliberate zero for that service, so
-    # it is checked before the start date. A standing row written afterwards
-    # must not put the fee back.
+def test_a_live_promo_beats_a_standing_row_that_starts_later():
     promo = FeeRule(
         kind="FIXED",
         params={"fee": "2.50"},
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 1, 1),
-        created_at=datetime(2026, 1, 1, 9, 0),
         promo_start=date(2026, 12, 1),
         promo_end=date(2026, 12, 31),
-    )
-    standing = table_rule(
-        "3.00",
         service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 12, 10),
-        created_at=datetime(2026, 12, 10, 9, 0),
+        effective_from=date(2026, 1, 1),
     )
-    chosen = select_fee_rule(
-        [promo, standing], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
+    standing = table_rule("4.00", effective_from=date(2026, 12, 1))
+    chosen = choose([standing, promo])
     assert chosen is promo
-    assert fee_for_service(
-        [promo, standing],
-        service_id=ELECTROCO_SERVICE,
-        amount=money("350.00"),
-        today=date(2026, 12, 13),
-    ) == money("0.00")
+    assert quote_fee(money("350.00"), chosen, today=DAY).fee == money("0.00")
 
 
 def test_a_promo_that_does_not_cover_the_day_does_not_win():
     promo = FeeRule(
         kind="FIXED",
         params={"fee": "2.50"},
+        promo_start=date(2026, 11, 1),
+        promo_end=date(2026, 11, 30),
         service_id=ELECTROCO_SERVICE,
         effective_from=date(2026, 1, 1),
-        created_at=datetime(2026, 1, 1, 9, 0),
-        promo_start=date(2026, 12, 1),
-        promo_end=date(2026, 12, 31),
     )
-    standing = table_rule(
-        "3.00",
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 12, 10),
-        created_at=datetime(2026, 12, 10, 9, 0),
-    )
-    assert fee_for_service(
-        [promo, standing],
-        service_id=ELECTROCO_SERVICE,
-        amount=money("350.00"),
-        today=date(2027, 1, 5),
-    ) == money("3.00")
+    standing = table_rule("4.00", effective_from=date(2026, 12, 1))
+    chosen = choose([promo, standing])
+    assert chosen is standing
+    assert quote_fee(money("350.00"), chosen, today=DAY).fee == money("4.00")
 
 
-def test_two_rows_written_at_the_same_moment_still_give_one_answer():
-    same_moment = datetime(2026, 12, 1, 9, 0)
-    first = table_rule(
-        "2.50",
+def test_the_lower_fee_decides_a_tie_on_the_start_date_and_logs_an_anomaly(caplog):
+    dear = table_rule("4.00", effective_from=date(2026, 12, 1))
+    cheap = table_rule("2.50", effective_from=date(2026, 12, 1))
+    with caplog.at_level(logging.WARNING, logger="src.core.fees"):
+        chosen = choose([dear, cheap])
+    assert chosen is cheap
+    assert quote_fee(money("350.00"), chosen, today=DAY).fee == money("2.50")
+    assert "anomaly" in caplog.text
+
+
+def test_the_fee_comparison_is_not_logged_when_the_start_date_decides(caplog):
+    older = table_rule("2.50", effective_from=date(2026, 1, 1))
+    newer = table_rule("4.00", effective_from=date(2026, 12, 1))
+    with caplog.at_level(logging.WARNING, logger="src.core.fees"):
+        assert choose([older, newer]) is newer
+    assert "anomaly" not in caplog.text
+
+
+def test_two_rows_that_tie_on_start_and_fee_still_give_one_answer():
+    fixed = FeeRule(
+        kind="FIXED",
+        params={"fee": "2.50"},
         service_id=ELECTROCO_SERVICE,
         effective_from=date(2026, 12, 1),
-        created_at=same_moment,
     )
-    second = table_rule(
-        "3.00",
+    percent = FeeRule(
+        kind="PERCENTAGE_MIN",
+        params={"rate": "0.01", "min": "2.50"},
         service_id=ELECTROCO_SERVICE,
         effective_from=date(2026, 12, 1),
-        created_at=same_moment,
     )
-    forward = select_fee_rule(
-        [first, second], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    backward = select_fee_rule(
-        [second, first], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
-    )
-    assert forward.params["fee"] == backward.params["fee"]
-
-
-def test_the_order_the_rows_come_in_never_changes_the_fee():
-    rows = [
-        table_rule("9.00", effective_from=date(2026, 1, 1)),
-        table_rule(
-            "2.50",
-            service_id=ELECTROCO_SERVICE,
-            effective_from=date(2026, 12, 1),
-            created_at=datetime(2026, 12, 1, 9, 0),
-        ),
-        table_rule(
-            "3.00",
-            service_id=ELECTROCO_SERVICE,
-            effective_from=date(2026, 12, 1),
-            created_at=datetime(2026, 12, 1, 9, 0),
-        ),
-    ]
-    fees = {
-        fee_for_service(
-            order, service_id=ELECTROCO_SERVICE, amount=money("350.00"), today=date(2026, 12, 13)
-        )
-        for order in (rows, list(reversed(rows)))
-    }
-    assert len(fees) == 1
+    # Both charge 2.50 on 100.00, so a fixed order over the contents decides.
+    forward = choose([fixed, percent], amount="100.00")
+    backward = choose([percent, fixed], amount="100.00")
+    assert forward is backward
 
 
 def test_no_matching_rule_is_refused():
-    with pytest.raises(FeeRuleError):
-        select_fee_rule(
-            [table_rule("2.50", service_id="svc-aquaco-water")],
-            service_id=ELECTROCO_SERVICE,
-            today=date(2026, 12, 13),
-        )
+    with pytest.raises(FeeRuleError, match="no fee rule"):
+        choose([table_rule("2.50", service_id=AQUACO_SERVICE)])
 
 
 def test_an_empty_table_is_refused():
     with pytest.raises(FeeRuleError):
-        select_fee_rule([], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13))
-
-
-def test_selection_uses_the_row_creation_date_as_the_effective_start():
-    # fee_rules has no effective_from column, so created_at is what it has.
-    older = {
-        "kind": "FIXED",
-        "params": {"fee": "2.50"},
-        "service_id": ELECTROCO_SERVICE,
-        "created_at": "2026-01-01T00:00:00+02:00",
-    }
-    newer = {
-        "kind": "FIXED",
-        "params": {"fee": "3.00"},
-        "service_id": ELECTROCO_SERVICE,
-        "created_at": "2026-12-01T00:00:00+02:00",
-    }
-    chosen = select_fee_rule(
-        [FeeRule.from_row(older), FeeRule.from_row(newer)],
-        service_id=ELECTROCO_SERVICE,
-        today=date(2026, 12, 13),
-    )
-    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
-        "3.00"
-    )
+        choose([])
 
 
 # --- One lookup: service, amount and day in, the fee out --------------------
 # What the API layer and create_payment will call. It is select_fee_rule then
 # quote_fee, so there is one place that answers "what does this cost today".
-
-DAY = date(2026, 12, 13)
-
 
 def test_the_lookup_returns_the_fee_for_a_service():
     assert (
@@ -650,46 +558,34 @@ def test_the_lookup_returns_the_fee_for_a_service():
     )
 
 
-def test_the_lookup_prefers_the_exact_service_row():
-    everywhere = table_rule("9.00", effective_from=date(2026, 1, 1))
-    exact = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
-    assert fee_for_service(
-        [everywhere, exact],
-        service_id=ELECTROCO_SERVICE,
-        amount=money("350.00"),
-        today=DAY,
-    ) == money("2.50")
-
-
 def test_the_lookup_prices_on_the_day_it_is_given():
     promo = promoted(INTERNET, PROMO_START, PROMO_END)
     assert fee_for_service(
-        [promo], service_id=ELECTROCO_SERVICE, amount=money("350.00"), today=date(2026, 12, 15)
+        [promo], service_id=NETCO_SERVICE, amount=money("350.00"), today=date(2026, 12, 15)
     ) == money("0.00")
     assert fee_for_service(
-        [promo], service_id=ELECTROCO_SERVICE, amount=money("350.00"), today=date(2026, 11, 30)
+        [promo], service_id=NETCO_SERVICE, amount=money("350.00"), today=date(2026, 11, 30)
     ) == money("4.00")
 
 
-def test_the_lookup_charges_the_exact_rule_rate_not_the_all_services_one():
-    # The all-services row starts later, so it would win on the start date alone.
-    # The exact service row wins instead: 1.5% of 100.00 with a 1.00 floor is
-    # 1.50, where the all-services row would charge 9.00.
-    exact = FeeRule(
-        kind="PERCENTAGE_MIN",
-        params={"rate": "0.015", "min": "1.00"},
-        service_id=ELECTROCO_SERVICE,
-        effective_from=date(2026, 1, 1),
+def test_the_lookup_ignores_a_rule_that_belongs_to_another_service():
+    # The other service's row starts later and would charge 1.00 on 100.00, but
+    # it is not a candidate for this service at all.
+    mine = table_rule("2.50")
+    other = FeeRule(
+        kind="FIXED",
+        params={"fee": "1.00"},
+        service_id=AQUACO_SERVICE,
+        effective_from=date(2026, 12, 1),
     )
-    everywhere = table_rule("9.00", effective_from=date(2026, 12, 1))
     assert fee_for_service(
-        [everywhere, exact], service_id=ELECTROCO_SERVICE, amount=money("100.00"), today=DAY
-    ) == money("1.50")
+        [other, mine], service_id=ELECTROCO_SERVICE, amount=money("100.00"), today=DAY
+    ) == money("2.50")
 
 
 def test_the_lookup_returns_exact_money():
     fee = fee_for_service(
-        [TOPUP], service_id=ELECTROCO_SERVICE, amount=money("100.00"), today=DAY
+        [TOPUP], service_id=TOPUPNET_SERVICE, amount=money("100.00"), today=DAY
     )
     assert isinstance(fee, Decimal)
     assert fee == money("1.50")
