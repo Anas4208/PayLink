@@ -260,10 +260,24 @@ def payment_state(conn, payment_id: UUID) -> str:
 
 
 def event_states(conn, payment_id: UUID) -> list[str]:
+    """The states a payment moved to, oldest first.
+
+    Ordered by ``at``, which is the order the product itself uses for a payment's
+    history (``payments.get_payment_history``). Without an ORDER BY the rows come
+    back in whatever order the planner picks: ``payment_events`` carries
+    ``payment_events_payment_idx`` on (payment_id, at DESC), so the same rows can
+    arrive newest first from an index scan and oldest first from a sequential
+    scan, and a test that reads them unordered passes or fails on the plan.
+
+    Two events written in one transaction share their timestamp, because ``at``
+    defaults to now() and the schema has no sequence to break the tie; the same
+    caveat applies to the product's own history query.
+    """
     return [
         row[0]
         for row in conn.execute(
-            "SELECT to_state FROM payment_events WHERE payment_id = %s", (payment_id,)
+            "SELECT to_state FROM payment_events WHERE payment_id = %s ORDER BY at",
+            (payment_id,),
         ).fetchall()
     ]
 
