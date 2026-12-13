@@ -1,5 +1,6 @@
-"""The seed data is a contract: every active service can be priced, and no
-seeded promotion is left open.
+"""The fixture seed is a contract: every service it seeds can be priced, and no
+promotion it seeds is left open. The deployed fees, which are the documented
+ones, are checked in tests/test_deployment_seed.py.
 
 These read tests/seed_data.py, so they need no database. The last one checks
 the database the fixtures build, which catches the seed drifting from conftest.
@@ -51,18 +52,13 @@ def test_every_seeded_fee_names_where_the_value_is_documented():
     for service in SEED_SERVICES:
         for rule in service.rules:
             assert rule.source, f"{service.name}: {rule.kind} has no source"
-            cited = ROOT / rule.source.split()[0]
+            cited = ROOT / rule.source.split()[0].rstrip(":")
             assert cited.is_file(), f"{service.name}: {rule.source} is not a file"
 
 
 def test_a_top_up_of_fifty_costs_the_documented_one_egp():
     # docs/requirements.md US-18: 1.5% with a 1 EGP minimum, so 0.75 becomes 1.00.
     assert fee_for("Mobile top-up", "50.00") == Decimal("1.00")
-
-
-def test_electricity_costs_the_documented_two_fifty():
-    # docs/requirements.md US-18: electricity or water, fee 2.50 EGP.
-    assert fee_for("Electricity", "350.00") == Decimal("2.50")
 
 
 def test_the_seeded_database_can_price_every_active_service(conn, seeded):

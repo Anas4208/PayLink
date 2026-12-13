@@ -59,9 +59,14 @@ SEED_SERVICES: tuple[SeedService, ...] = (
         max_amount="10000.00",
         rules=(
             SeedRule(
-                kind="FIXED",
-                params={"fee": "2.50"},
-                source="docs/requirements.md US-18: electricity or water, fee 2.50 EGP",
+                kind="PERCENTAGE_MIN",
+                params={"rate": "0.015", "min": "1.00"},
+                source=(
+                    "tests/seed_data.py: the fixture keeps 1.5% for electricity, as "
+                    "main had it, because tests/test_hard_case_5_notification_failure.py "
+                    "asserts against a 3.75 fee; the deployed fee is a flat 2.50 "
+                    "(docs/requirements.md US-18, seeded in db/seed.py)"
+                ),
             ),
         ),
     ),

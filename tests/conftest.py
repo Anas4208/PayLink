@@ -27,11 +27,6 @@ TEST_DATABASE_URL_ENV = "PAYLINK_TEST_DATABASE_URL"
 AMOUNT = Decimal("250.00")
 FEE = Decimal("3.75")
 TOTAL = AMOUNT + FEE
-
-# The seeded electricity rule is a flat 2.50 (docs/requirements.md US-18), so a
-# 250.00 bill costs 252.50; FEE and TOTAL above describe the top-up service.
-ELECTROCO_FEE = Decimal("2.50")
-ELECTROCO_TOTAL = AMOUNT + ELECTROCO_FEE
 REFERENCE = "PL7F3A9C2E4B18"
 
 TABLES = (

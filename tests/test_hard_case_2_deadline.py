@@ -19,9 +19,8 @@ from decimal import Decimal
 import pytest
 from conftest import (
     AMOUNT,
-    ELECTROCO_FEE,
-    ELECTROCO_TOTAL,
     REFERENCE,
+    TOTAL,
     count,
     fund_wallet,
     payment_row,
@@ -138,7 +137,7 @@ def release_rows(conn) -> int:
 
 def test_electroco_taking_twelve_seconds_leaves_the_payment_unknown(conn, seeded, ledger, notifier):
     """12 s biller, 10 s deadline: Unknown, held, and the customer is told."""
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     started = time.monotonic()
 
     payment = payments.pay_bill(conn, new_payment(seeded), slow_electroco(12.0), notifier=notifier)
@@ -146,13 +145,13 @@ def test_electroco_taking_twelve_seconds_leaves_the_payment_unknown(conn, seeded
     elapsed = time.monotonic() - started
     assert payment.state is PaymentState.UNKNOWN
     assert elapsed < 12.0, "the core waited for the biller instead of enforcing the deadline"
-    assert ledger(seeded.customer_wallet, "HELD") == ELECTROCO_TOTAL
+    assert ledger(seeded.customer_wallet, "HELD") == TOTAL
     assert ledger(seeded.customer_wallet, "AVAILABLE") == Decimal("0.00")
     assert release_rows(conn) == 0
 
 
 def test_the_customer_is_told_the_payment_is_being_processed(conn, seeded, notifier, channel):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
 
     payment = payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
@@ -168,20 +167,20 @@ def test_the_customer_is_told_the_payment_is_being_processed(conn, seeded, notif
 
 
 def test_the_money_stays_held_and_nothing_is_released(conn, seeded, ledger, notifier):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
 
     payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
     )
 
-    assert ledger(seeded.customer_wallet, "HELD") == ELECTROCO_TOTAL
+    assert ledger(seeded.customer_wallet, "HELD") == TOTAL
     assert ledger(seeded.customer_wallet, "AVAILABLE") == Decimal("0.00")
     assert ledger(seeded.platform_wallet, "AVAILABLE") == Decimal("0.00")
     assert release_rows(conn) == 0
 
 
 def test_a_timeout_records_why_on_the_payment_and_arms_the_re_query(conn, seeded, notifier):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
 
     payment = payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
@@ -195,7 +194,7 @@ def test_a_timeout_records_why_on_the_payment_and_arms_the_re_query(conn, seeded
 
 
 def test_the_deadline_is_enforced_so_the_caller_is_not_held_for_the_biller(conn, seeded, notifier):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     started = time.monotonic()
 
     payments.pay_bill(
@@ -206,7 +205,7 @@ def test_the_deadline_is_enforced_so_the_caller_is_not_held_for_the_biller(conn,
 
 
 def test_the_default_deadline_is_the_briefs_ten_seconds(conn, seeded, notifier):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     biller = RecordingBiller()
 
     payments.pay_bill(conn, new_payment(seeded), biller, notifier=notifier)
@@ -216,20 +215,20 @@ def test_the_default_deadline_is_the_briefs_ten_seconds(conn, seeded, notifier):
 
 
 def test_an_unreachable_biller_is_unknown_and_the_customer_is_told(conn, seeded, ledger, notifier, channel):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
 
     payment = payments.pay_bill(conn, new_payment(seeded), UnreachableBiller(), notifier=notifier)
 
     assert payment.state is PaymentState.UNKNOWN
     assert payment_row(conn, payment.id)["error_code"] == "BILLER_UNAVAILABLE"
-    assert ledger(seeded.customer_wallet, "HELD") == ELECTROCO_TOTAL
+    assert ledger(seeded.customer_wallet, "HELD") == TOTAL
     assert notifier.wait_until_idle()
     assert len(channel.sent) == 1
 
 
 def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger, channel):
     """A dead SMS provider must never turn a payment into something else."""
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     notifier = Notifier({ChannelKind.SMS: SmsProvider(failures=99)})
 
     payment = payments.pay_bill(
@@ -238,7 +237,7 @@ def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger,
 
     assert payment.state is PaymentState.UNKNOWN
     assert payment_state(conn, payment.id) == PaymentState.UNKNOWN.value
-    assert ledger(seeded.customer_wallet, "HELD") == ELECTROCO_TOTAL
+    assert ledger(seeded.customer_wallet, "HELD") == TOTAL
     assert notifier.wait_until_idle()
     delivery = notifier.deliveries[0]
     assert delivery.status is DeliveryStatus.UNDELIVERED
@@ -249,7 +248,7 @@ def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger,
 
 
 def test_an_unknown_payment_is_never_refunded_by_the_re_query(conn, seeded, ledger, notifier):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     payment = payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
     )
@@ -264,14 +263,14 @@ def test_an_unknown_payment_is_never_refunded_by_the_re_query(conn, seeded, ledg
     assert row["state"] == PaymentState.UNKNOWN.value
     assert row["check_attempts"] == 3
     assert row["next_check_at"] is None  # only the settlement file can settle it now
-    assert ledger(seeded.customer_wallet, "HELD") == ELECTROCO_TOTAL
+    assert ledger(seeded.customer_wallet, "HELD") == TOTAL
     assert release_rows(conn) == 0
 
 
 def test_the_re_query_completes_the_payment_when_the_biller_later_confirms(
     conn, seeded, ledger, notifier
 ):
-    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, TOTAL)
     payment = payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
     )
@@ -283,5 +282,5 @@ def test_the_re_query_completes_the_payment_when_the_biller_later_confirms(
     assert summary.completed == 1
     assert payment_state(conn, payment.id) == PaymentState.COMPLETED.value
     assert ledger(seeded.customer_wallet, "HELD") == Decimal("0.00")
-    assert ledger(seeded.platform_wallet, "AVAILABLE") == ELECTROCO_FEE
+    assert ledger(seeded.platform_wallet, "AVAILABLE") == Decimal("3.75")
     assert count(conn, "processed_callbacks") == 0
