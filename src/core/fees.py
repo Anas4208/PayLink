@@ -6,44 +6,74 @@ to 200 EGP and 4 EGP above for internet, and 0 inside a promotion. US-19 makes
 the agent commission 40% of the fee. Ambiguity 10 fixes the money: EGP, two
 decimals, round half up.
 
-The rules are one fee_rules row (db/migrations/0001_money_core.sql): kind says
+A rule is one fee_rules row (db/migrations/0001_money_core.sql): kind says
 which shape params has, and promo_start / promo_end make the fee 0 inside those
-dates. This module is pure. It reads no database, calls no biller, and the date
-it judges a promotion against is passed in.
+dates. Each shape is one FeeStrategy from docs/design/class-diagram.mmd.
 
-Commission is only credited when a payment completes. That is the payment's
-business, not this module's: commission_for() says what it would be.
+The module is pure. It reads no database, calls no biller, and the date it
+judges a promotion against is passed in. Commission is credited only when a
+payment completes, which is the payment's business, not this module's:
+commission_for() says what the commission would be.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-MONEY_QUANTUM = Decimal("0.01")
-AGENT_COMMISSION_RATE = Decimal("0.40")
+__all__ = [
+    "AGENT_COMMISSION_RATE",
+    "MONEY_QUANTUM",
+    "FeeQuote",
+    "FeeRule",
+    "FeeRuleError",
+    "FeeStrategy",
+    "FixedFee",
+    "PercentageFee",
+    "PromotionFee",
+    "Tier",
+    "TieredFee",
+    "commission_for",
+    "quote_fee",
+    "round_money",
+]
+
+MONEY_QUANTUM = Decimal("0.01")  # EGP has two decimals, and no fee is finer
+ZERO_FEE = Decimal("0.00")
+AGENT_COMMISSION_RATE = Decimal("0.40")  # US-19: 40% of the service fee
 
 
 class FeeRuleError(ValueError):
     """A fee_rules row that cannot be priced.
 
     A configuration fault, not a refusal of a customer's request: nothing a
-    customer does can produce one, so it is a plain ValueError and not a
+    customer sends can produce one, so it is a plain ValueError and not a
     CoreError.
     """
 
 
+def _require_decimal(value: object, name: str) -> Decimal:
+    if not isinstance(value, Decimal):
+        raise TypeError(f"{name} must be a Decimal, not {type(value).__name__}")
+    return value
+
+
 def round_money(value: Decimal) -> Decimal:
     """Two decimals, half up. A float here would break the money rule."""
-    if not isinstance(value, Decimal):
-        raise TypeError(f"money must be a Decimal, not {type(value).__name__}")
-    return value.quantize(MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+    return _require_decimal(value, "money").quantize(
+        MONEY_QUANTUM, rounding=ROUND_HALF_UP
+    )
 
 
-def _param(params: Mapping[str, object], name: str) -> Decimal:
+def _money_param(params: Mapping[str, object], name: str) -> Decimal:
+    """One money value out of a rule's params.
+
+    The params comments in the migration write money as decimal strings, so a
+    JSON number is refused: jsonb would hand it back as a float.
+    """
     if name not in params:
         raise FeeRuleError(f"fee rule params need {name!r}, got {dict(params)!r}")
     raw = params[name]
@@ -60,7 +90,7 @@ def _param(params: Mapping[str, object], name: str) -> Decimal:
 
 
 class FeeStrategy(ABC):
-    """docs/design/class-diagram.mmd: one fee, calculated from the amount."""
+    """One way of pricing a service: an amount in, the fee out."""
 
     @abstractmethod
     def calculate(self, amount: Decimal) -> Decimal:
@@ -81,31 +111,50 @@ class PercentageFee(FeeStrategy):
     """Mobile top-up: 1.5% of the amount, never below the minimum."""
 
     def __init__(self, rate: Decimal, minimum: Decimal) -> None:
-        self.rate = rate
+        self.rate = _require_decimal(rate, "rate")
         self.minimum = round_money(minimum)
 
     def calculate(self, amount: Decimal) -> Decimal:
         return max(round_money(amount * self.rate), self.minimum)
 
 
+@dataclass(frozen=True)
+class Tier:
+    """One step of a TIERED rule. up_to None is the open top tier."""
+
+    up_to: Decimal | None
+    fee: Decimal
+
+    def covers(self, amount: Decimal) -> bool:
+        return self.up_to is None or amount <= self.up_to
+
+
+def _as_tier(entry: Tier | tuple[Decimal | None, Decimal]) -> Tier:
+    """Tiers are written as pairs in code and as objects in a rule's params."""
+    if isinstance(entry, Tier):
+        return entry
+    up_to, fee = entry
+    return Tier(up_to=up_to, fee=round_money(fee))
+
+
 class TieredFee(FeeStrategy):
     """Internet: the first tier whose up_to the amount does not exceed."""
 
-    def __init__(self, tiers: Sequence[tuple[Decimal | None, Decimal]]) -> None:
-        self.tiers = tuple(tiers)
+    def __init__(self, tiers: Sequence[Tier | tuple[Decimal | None, Decimal]]) -> None:
+        self.tiers = tuple(_as_tier(entry) for entry in tiers)
 
     def calculate(self, amount: Decimal) -> Decimal:
-        for up_to, fee in self.tiers:
-            if up_to is None or amount <= up_to:
-                return round_money(fee)
+        for tier in self.tiers:
+            if tier.covers(amount):
+                return round_money(tier.fee)
         raise FeeRuleError(f"no tier covers {amount}")
 
 
 class PromotionFee(FeeStrategy):
     """Fee 0 between two dates, the wrapped fee outside them.
 
-    A missing start means "from the beginning", a missing end means "for good";
-    a rule with neither is not a promotion and is never wrapped.
+    A missing start means "from the beginning", a missing end means "for good".
+    A rule with neither is not a promotion and is never wrapped.
     """
 
     def __init__(
@@ -120,12 +169,15 @@ class PromotionFee(FeeStrategy):
         self.end = end
         self.today = today if today is not None else date.today()
 
+    def covers(self, day: date) -> bool:
+        if self.start is not None and day < self.start:
+            return False
+        return self.end is None or day <= self.end
+
     def calculate(self, amount: Decimal) -> Decimal:
-        if self.start is not None and self.today < self.start:
-            return self.inner.calculate(amount)
-        if self.end is not None and self.today > self.end:
-            return self.inner.calculate(amount)
-        return Decimal("0.00")
+        if self.covers(self.today):
+            return ZERO_FEE
+        return self.inner.calculate(amount)
 
 
 @dataclass(frozen=True)
@@ -135,6 +187,44 @@ class FeeQuote:
     amount: Decimal
     fee: Decimal
     total: Decimal
+
+
+def _fixed(params: Mapping[str, object]) -> FeeStrategy:
+    return FixedFee(_money_param(params, "fee"))
+
+
+def _percentage_min(params: Mapping[str, object]) -> FeeStrategy:
+    return PercentageFee(
+        rate=_money_param(params, "rate"), minimum=_money_param(params, "min")
+    )
+
+
+def _tiered(params: Mapping[str, object]) -> FeeStrategy:
+    raw = params.get("tiers")
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise FeeRuleError(f"tiered fee rule needs a non-empty tiers list: {params!r}")
+    tiers = [_parse_tier(entry) for entry in raw]
+    if tiers[-1].up_to is not None:
+        raise FeeRuleError("the last tier must be open ended (up_to null)")
+    return TieredFee(tiers)
+
+
+def _parse_tier(entry: object) -> Tier:
+    if not isinstance(entry, Mapping) or "fee" not in entry:
+        raise FeeRuleError(f"a tier needs fee and up_to: {entry!r}")
+    up_to = entry.get("up_to")
+    return Tier(
+        up_to=None if up_to is None else _money_param(entry, "up_to"),
+        fee=_money_param(entry, "fee"),
+    )
+
+
+# kind in fee_rules -> the strategy that prices it
+_RULE_BUILDERS: dict[str, Callable[[Mapping[str, object]], FeeStrategy]] = {
+    "FIXED": _fixed,
+    "PERCENTAGE_MIN": _percentage_min,
+    "TIERED": _tiered,
+}
 
 
 @dataclass(frozen=True)
@@ -156,52 +246,34 @@ class FeeRule:
             promo_end=row.get("promo_end"),
         )
 
+    @property
+    def promotes(self) -> bool:
+        return self.promo_start is not None or self.promo_end is not None
+
     def strategy(self, *, today: date | None = None) -> FeeStrategy:
         """The strategy for this row, with the promotion wrapped around it."""
-        if self.kind == "FIXED":
-            base: FeeStrategy = FixedFee(_param(self.params, "fee"))
-        elif self.kind == "PERCENTAGE_MIN":
-            base = PercentageFee(
-                rate=_param(self.params, "rate"), minimum=_param(self.params, "min")
-            )
-        elif self.kind == "TIERED":
-            base = TieredFee(_tiers(self.params))
-        else:
-            raise FeeRuleError(f"unknown fee rule kind {self.kind!r}")
-        if self.promo_start is None and self.promo_end is None:
+        try:
+            build = _RULE_BUILDERS[self.kind]
+        except KeyError:
+            known = ", ".join(sorted(_RULE_BUILDERS))
+            raise FeeRuleError(
+                f"unknown fee rule kind {self.kind!r}; known kinds: {known}"
+            ) from None
+        base = build(self.params)
+        if not self.promotes:
             return base
         return PromotionFee(base, self.promo_start, self.promo_end, today=today)
 
 
-def _tiers(params: Mapping[str, object]) -> tuple[tuple[Decimal | None, Decimal], ...]:
-    raw = params.get("tiers")
-    if not isinstance(raw, (list, tuple)) or not raw:
-        raise FeeRuleError(f"tiered fee rule needs a non-empty tiers list: {params!r}")
-    tiers: list[tuple[Decimal | None, Decimal]] = []
-    for entry in raw:
-        if not isinstance(entry, Mapping) or "fee" not in entry:
-            raise FeeRuleError(f"a tier needs fee and up_to: {entry!r}")
-        up_to = entry.get("up_to")
-        fee = _param(entry, "fee")
-        tiers.append((None if up_to is None else _param(entry, "up_to"), fee))
-    if tiers[-1][0] is not None:
-        raise FeeRuleError("the last tier must be open ended (up_to null)")
-    return tuple(tiers)
-
-
-def quote_fee(
-    amount: Decimal, rule: FeeRule, *, today: date | None = None
-) -> FeeQuote:
+def quote_fee(amount: Decimal, rule: FeeRule, *, today: date | None = None) -> FeeQuote:
     """The amount, the fee and the total for one payment (US-09)."""
-    if not isinstance(amount, Decimal):
-        raise TypeError(f"amount must be a Decimal, not {type(amount).__name__}")
+    amount = round_money(_require_decimal(amount, "amount"))
     if amount < 0:
         raise ValueError(f"amount cannot be negative: {amount}")
-    amount = round_money(amount)
     fee = rule.strategy(today=today).calculate(amount)
     return FeeQuote(amount=amount, fee=fee, total=amount + fee)
 
 
 def commission_for(fee: Decimal) -> Decimal:
     """40% of the service fee, credited to the agent on completion (US-19)."""
-    return round_money(fee * AGENT_COMMISSION_RATE)
+    return round_money(_require_decimal(fee, "fee") * AGENT_COMMISSION_RATE)
