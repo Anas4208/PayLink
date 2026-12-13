@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import secrets
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
@@ -24,11 +24,17 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from src.billers.interface import BillerInterface
-from src.billers.models import BillerOutcome, CallbackEvent, PaymentResult
+from src.billers.interface import BillerInterface, BillerTimeout, BillerUnavailable
+from src.billers.models import (
+    BillerOutcome,
+    CallbackEvent,
+    PaymentRequest,
+    PaymentResult,
+)
 from src.core.errors import (
     AccountBlocked,
     IdempotencyConflict,
+    InsufficientFunds,
     InvalidTransition,
     NotFoundError,
     ReferenceExhausted,
@@ -42,6 +48,7 @@ from src.core.types import (
     PaymentEvent,
     PaymentState,
     Refund,
+    RefundStatus,
     WalletBalance,
 )
 
@@ -52,10 +59,15 @@ COMMISSION_RATE = Decimal("0.40")  # 40% of the fee, to the agent that sold it
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
 
+# The re-query rungs, in minutes from the previous answer. src/core/polling.py
+# drives them; the last rung is the last automatic attempt before the
+# settlement file, which is the only thing left after that.
+RECHECK_MINUTES = (1, 5, 15)
+
 PAYMENT_COLUMNS = (
     "id, reference, idempotency_key, customer_id, agent_id, service_id, account, "
     "amount, fee, total, currency, state, biller_reference, error_code, "
-    "error_message, created_at, updated_at"
+    "error_message, created_at, updated_at, next_check_at, check_attempts"
 )
 
 # The states a callback can still move. Everything else is terminal, or a bug.
@@ -77,7 +89,7 @@ def _fetchone(conn: psycopg.Connection, query: str, params: tuple = ()) -> dict 
         return cursor.fetchone()
 
 
-def _payment_from_row(row: dict) -> Payment:
+def payment_from_row(row: dict) -> Payment:
     return Payment(
         id=row["id"],
         reference=row["reference"],
@@ -96,6 +108,8 @@ def _payment_from_row(row: dict) -> Payment:
         error_message=row["error_message"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        next_check_at=row["next_check_at"],
+        check_attempts=row["check_attempts"],
     )
 
 
@@ -106,7 +120,69 @@ def _lock_payment(conn: psycopg.Connection, payment_id: UUID) -> Payment:
     )
     if row is None:
         raise NotFoundError(f"no payment {payment_id}")
-    return _payment_from_row(row)
+    return payment_from_row(row)
+
+
+def _balance(conn: psycopg.Connection, wallet_id: UUID, bucket: str) -> Decimal:
+    """A bucket's balance: the sum of its ledger rows, never a stored column."""
+    row = _fetchone(
+        conn,
+        "SELECT coalesce(sum(amount), 0) AS balance FROM ledger_entries "
+        "WHERE wallet_id = %s AND bucket = %s",
+        (wallet_id, bucket),
+    )
+    return row["balance"]
+
+
+def _refunded_total(conn: psycopg.Connection, payment_id: UUID) -> Decimal:
+    row = _fetchone(
+        conn,
+        "SELECT coalesce(sum(amount), 0) AS total FROM refunds "
+        "WHERE payment_id = %s AND status <> 'REJECTED'",
+        (payment_id,),
+    )
+    return row["total"]
+
+
+def _refund_from_row(row: dict) -> Refund:
+    return Refund(
+        id=row["id"],
+        payment_id=row["payment_id"],
+        amount=row["amount"],
+        status=RefundStatus(row["status"]),
+        reason=row["reason"],
+        approved_by=row["approved_by"],
+        requested_at=row["requested_at"],
+        decided_at=row["decided_at"],
+    )
+
+
+def schedule_recheck(
+    conn: psycopg.Connection,
+    payment_id: UUID,
+    attempt: int,
+    *,
+    now: datetime | None = None,
+    settled: bool = False,
+) -> None:
+    """Point a payment at its next re-query, or stop asking.
+
+    ``attempt`` is how many re-queries have happened: 0 is the first rung, one
+    minute after the payment was sent. ``settled`` (or running out of rungs)
+    clears the clock instead, and the payment is then left to the settlement
+    file.
+    """
+    if settled or attempt >= len(RECHECK_MINUTES):
+        conn.execute(
+            "UPDATE payments SET next_check_at = NULL, check_attempts = %s WHERE id = %s",
+            (attempt, payment_id),
+        )
+        return
+    moment = (now or datetime.now(timezone.utc)) + timedelta(minutes=RECHECK_MINUTES[attempt])
+    conn.execute(
+        "UPDATE payments SET next_check_at = %s, check_attempts = %s WHERE id = %s",
+        (moment, attempt, payment_id),
+    )
 
 
 def _transition(
@@ -135,7 +211,12 @@ def _transition(
         "VALUES (%s, %s, %s, %s)",
         (payment.id, payment.state.value, to_state.value, reason),
     )
-    return replace(payment, state=to_state)
+    return replace(
+        payment,
+        state=to_state,
+        error_code=payment.error_code if error_code is None else error_code,
+        error_message=payment.error_message if error_message is None else error_message,
+    )
 
 
 def _require_state(payment: Payment, allowed: tuple[PaymentState, ...], outcome: BillerOutcome) -> None:
@@ -303,7 +384,7 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
                 raise IdempotencyConflict(
                     "this idempotency key was already used for a different request"
                 )
-            return CreateResult(payment=_payment_from_row(replay), replayed=True)
+            return CreateResult(payment=payment_from_row(replay), replayed=True)
 
         _require_customer(conn, cmd.customer_id)
         _require_service(conn, cmd.service_id, cmd.amount)
@@ -407,7 +488,7 @@ def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult)
     return _transition(conn, payment, PaymentState.COMPLETED, "the biller accepted the payment")
 
 
-def _release_hold(conn: psycopg.Connection, payment: Payment, reason: str) -> None:
+def _release_held_funds(conn: psycopg.Connection, payment: Payment, reason: str) -> None:
     """HELD -total, AVAILABLE +total: the only automatic release."""
     wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
     _ledger_entry(conn, wallet, payment.id, "HOLD_RELEASE", "HELD", -payment.total, reason)
@@ -441,7 +522,7 @@ def apply_biller_outcome(
     if result.outcome is BillerOutcome.REJECTED:
         _require_state(payment, CALLBACK_STATES, result.outcome)
         reason = result.error_message or "the biller rejected the payment"
-        _release_hold(conn, payment, reason)
+        _release_held_funds(conn, payment, reason)
         payment = _transition(
             conn,
             payment,
@@ -456,6 +537,21 @@ def apply_biller_outcome(
     payment = _write_biller_reference(conn, payment, result)
     return _transition(
         conn, payment, PaymentState.UNKNOWN, result.error_message or "the biller has no record of it"
+    )
+
+
+def unknown_result(biller: str, payment: Payment, error: Exception) -> PaymentResult:
+    """No answer is not an answer.
+
+    A timeout or an unreachable biller becomes the outcome that already maps to
+    UNKNOWN, so there is one rule for "we do not know yet" and not two.
+    """
+    return PaymentResult(
+        biller=biller,
+        reference=payment.reference,
+        outcome=BillerOutcome.NOT_FOUND,
+        amount=payment.amount,
+        error_message=f"{type(error).__name__}: {error}",
     )
 
 
@@ -521,7 +617,7 @@ def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackR
         found = _fetchone(
             conn, f"SELECT {PAYMENT_COLUMNS} FROM payments WHERE reference = %s", (event.reference,)
         )
-        payment = None if found is None else _payment_from_row(found)
+        payment = None if found is None else payment_from_row(found)
         callback_id = _insert_callback(conn, event, None if payment is None else payment.id)
 
         if callback_id is None:
@@ -551,7 +647,7 @@ def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackR
     return result
 
 
-# --- not implemented yet -----------------------------------------------------
+# --- the hold and the biller call -------------------------------------------
 
 
 def hold_funds(conn: psycopg.Connection, payment_id: UUID) -> Payment:
@@ -565,7 +661,44 @@ def hold_funds(conn: psycopg.Connection, payment_id: UUID) -> Payment:
     Raises InsufficientFunds (state untouched), InvalidTransition,
     NotFoundError.
     """
-    raise NotImplementedError
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        if payment.state is not PaymentState.INITIATED:
+            raise InvalidTransition(
+                f"a hold is not allowed from {payment.state.value} on payment {payment.id}"
+            )
+        wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
+        # Lock the wallet itself, not only its rows: the second of two payments
+        # racing for one balance waits here and then reads what the first left.
+        _fetchone(conn, "SELECT id FROM wallets WHERE id = %s FOR UPDATE", (wallet,))
+        available = _balance(conn, wallet, "AVAILABLE")
+        if available < payment.total:
+            raise InsufficientFunds(
+                f"payment {payment.id} needs {payment.total}, "
+                f"the wallet has {available} available"
+            )
+        _ledger_entry(conn, wallet, payment.id, "HOLD", "AVAILABLE", -payment.total, "hold")
+        _ledger_entry(conn, wallet, payment.id, "HOLD", "HELD", payment.total, "hold")
+        return _transition(conn, payment, PaymentState.FUNDS_HELD, "funds held")
+
+
+def mark_sent(conn: psycopg.Connection, payment_id: UUID) -> Payment:
+    """FUNDS_HELD -> SENT_TO_BILLER, immediately before the biller call.
+
+    Also starts the re-query clock: the first check is due one minute from now,
+    so a biller that never answers is not left holding the money unattended.
+
+    Raises InvalidTransition, NotFoundError.
+    """
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        if payment.state is not PaymentState.FUNDS_HELD:
+            raise InvalidTransition(
+                f"a send is not allowed from {payment.state.value} on payment {payment.id}"
+            )
+        _transition(conn, payment, PaymentState.SENT_TO_BILLER, "sent to the biller")
+        schedule_recheck(conn, payment.id, 0)
+        return get_payment(conn, payment_id=payment.id)
 
 
 def reject_payment(
@@ -579,15 +712,20 @@ def reject_payment(
 
     Raises InvalidTransition, NotFoundError.
     """
-    raise NotImplementedError
-
-
-def mark_sent(conn: psycopg.Connection, payment_id: UUID) -> Payment:
-    """FUNDS_HELD -> SENT_TO_BILLER, immediately before the biller call.
-
-    Raises InvalidTransition, NotFoundError.
-    """
-    raise NotImplementedError
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        if payment.state is not PaymentState.INITIATED:
+            raise InvalidTransition(
+                f"a rejection is not allowed from {payment.state.value} on payment {payment.id}"
+            )
+        return _transition(
+            conn,
+            payment,
+            PaymentState.REJECTED,
+            reason,
+            error_code=error_code,
+            error_message=reason,
+        )
 
 
 def release_hold(
@@ -602,7 +740,19 @@ def release_hold(
 
     Raises InvalidTransition, NotFoundError.
     """
-    raise NotImplementedError
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        _require_state(payment, CALLBACK_STATES, BillerOutcome.REJECTED)
+        _release_held_funds(conn, payment, reason)
+        payment = _transition(
+            conn,
+            payment,
+            PaymentState.FAILED,
+            reason,
+            error_code=error_code,
+            error_message=reason,
+        )
+        return _transition(conn, payment, PaymentState.REFUNDED, reason)
 
 
 def refund_payment(
@@ -620,7 +770,36 @@ def refund_payment(
 
     Raises NotFoundError, ValidationError, InvalidTransition.
     """
-    raise NotImplementedError
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        if payment.state is not PaymentState.COMPLETED:
+            raise InvalidTransition(
+                f"only a COMPLETED payment can be refunded, not {payment.state.value}"
+            )
+        requested = payment.amount if amount is None else amount
+        if requested <= 0:
+            raise ValidationError("a refund must be positive")
+        already = _refunded_total(conn, payment.id)
+        if already + requested > payment.amount:
+            raise ValidationError(
+                f"refunds for payment {payment.id} would total {already + requested}, "
+                f"more than the {payment.amount} paid"
+            )
+        status = RefundStatus.PAID if approved_by is not None else RefundStatus.REQUESTED
+        row = _fetchone(
+            conn,
+            """
+            INSERT INTO refunds (payment_id, amount, status, reason, approved_by, decided_at)
+            VALUES (%s, %s, %s, %s, %s, CASE WHEN %s THEN now() END)
+            RETURNING id, payment_id, amount, status, reason, approved_by,
+                      requested_at, decided_at
+            """,
+            (payment.id, requested, status.value, reason, approved_by, approved_by is not None),
+        )
+        if approved_by is not None:
+            wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
+            _ledger_entry(conn, wallet, payment.id, "REFUND", "AVAILABLE", requested, reason)
+        return _refund_from_row(row)
 
 
 def get_payment(
@@ -645,7 +824,7 @@ def get_payment(
         )
     if row is None:
         raise NotFoundError("no such payment")
-    return _payment_from_row(row)
+    return payment_from_row(row)
 
 
 def get_payment_history(
@@ -653,9 +832,31 @@ def get_payment_history(
 ) -> list[PaymentEvent]:
     """Every state change for one payment, oldest first.
 
+    Two events written in the same transaction share their timestamp, because
+    ``at`` defaults to now(); the schema has no sequence to break that tie.
+
     Raises NotFoundError.
     """
-    raise NotImplementedError
+    if _fetchone(conn, "SELECT id FROM payments WHERE id = %s", (payment_id,)) is None:
+        raise NotFoundError(f"no payment {payment_id}")
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            "SELECT id, payment_id, from_state, to_state, reason, at FROM payment_events "
+            "WHERE payment_id = %s ORDER BY at",
+            (payment_id,),
+        )
+        rows = cursor.fetchall()
+    return [
+        PaymentEvent(
+            id=row["id"],
+            payment_id=row["payment_id"],
+            from_state=None if row["from_state"] is None else PaymentState(row["from_state"]),
+            to_state=PaymentState(row["to_state"]),
+            reason=row["reason"],
+            at=row["at"],
+        )
+        for row in rows
+    ]
 
 
 def get_wallet_balance(conn: psycopg.Connection, wallet_id: UUID) -> WalletBalance:
@@ -663,7 +864,11 @@ def get_wallet_balance(conn: psycopg.Connection, wallet_id: UUID) -> WalletBalan
 
     Raises NotFoundError.
     """
-    raise NotImplementedError
+    if _fetchone(conn, "SELECT id FROM wallets WHERE id = %s", (wallet_id,)) is None:
+        raise NotFoundError(f"no wallet {wallet_id}")
+    available = _balance(conn, wallet_id, "AVAILABLE")
+    held = _balance(conn, wallet_id, "HELD")
+    return WalletBalance(available=available, held=held, total=available + held)
 
 
 def pay_bill(
@@ -684,4 +889,38 @@ def pay_bill(
     Insufficient funds, a blocked account or a failed check end in
     reject_payment.
     """
-    raise NotImplementedError
+    created = create_payment(conn, cmd)
+    payment = created.payment
+    if created.replayed:
+        return payment  # the same request again: same payment, no second biller call
+
+    try:
+        hold_funds(conn, payment.id)
+    except InsufficientFunds as error:
+        return reject_payment(
+            conn, payment.id, reason=str(error), error_code="INSUFFICIENT_FUNDS"
+        )
+    payment = mark_sent(conn, payment.id)
+
+    # No transaction is open here: the biller call happens between two of them.
+    try:
+        result = biller.pay(
+            PaymentRequest(
+                reference=payment.reference,
+                account=cmd.account,
+                amount=payment.amount,
+                currency=payment.currency,
+            ),
+            deadline_seconds=cmd.deadline_seconds,
+        )
+    except (BillerTimeout, BillerUnavailable) as error:
+        # UNKNOWN keeps the hold and lets the re-query settle it.
+        result = unknown_result(biller.code, payment, error)
+
+    with conn.transaction():
+        try:
+            return apply_biller_outcome(conn, payment.id, result)
+        except InvalidTransition:
+            # A callback arrived while the biller call was in flight and already
+            # decided this payment.
+            return get_payment(conn, payment_id=payment.id)
