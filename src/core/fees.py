@@ -269,6 +269,14 @@ class FeeRule:
     def promotes(self) -> bool:
         return self.promo_start is not None or self.promo_end is not None
 
+    def promo_covers(self, day: date) -> bool:
+        """True when this row's promotion covers the day, so its fee is 0.00."""
+        if not self.promotes:
+            return False
+        if self.promo_start is not None and day < self.promo_start:
+            return False
+        return self.promo_end is None or day <= self.promo_end
+
     def strategy(self, *, today: date | None = None) -> FeeStrategy:
         """The strategy for this row, with the promotion wrapped around it."""
         if self.promo_start is not None and self.promo_end is None:
@@ -387,16 +395,20 @@ def select_fee_rule(
 ) -> FeeRule:
     """Which of the fee_rules rows prices a payment for this service today.
 
-    Four steps, in order: keep the rows that apply, take the most specific ones,
-    take the newest effective start among those, then break any remaining tie on
-    the row written last and, failing that, on a fixed order over its contents.
-    Nothing depends on the order the rows arrive in.
+    Five steps, in order: keep the rows that apply, take the most specific ones,
+    prefer a promotion that covers the day, take the newest effective start among
+    what is left, then break any remaining tie on the row written last and,
+    failing that, on a fixed order over its contents. Nothing depends on the
+    order the rows arrive in.
     """
     day = today if today is not None else date.today()
     candidates = _applicable(rules, service_id=service_id, day=day)
     if not candidates:
         raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
     pool = _most_specific(candidates, service_id=service_id)
+    live = [rule for rule in pool if rule.promo_covers(day)]
+    if live:
+        pool = live
     return max(_newest_start(pool), key=_tie_break)
 
 
