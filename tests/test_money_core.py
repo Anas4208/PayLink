@@ -50,6 +50,7 @@ def new_payment(seeded, **overrides) -> NewPayment:
         "account": "EL-100010",
         "idempotency_key": "key-1",
         "request_hash": "hash-1",
+        "agent_id": seeded.agent_id,
     }
     fields.update(overrides)
     return NewPayment(**fields)
@@ -327,7 +328,8 @@ def test_the_same_payment_submitted_twice_charges_once(conn, seeded, ledger):
     assert second.state is PaymentState.COMPLETED
     assert biller.pay_calls == 1
     assert count(conn, "payments") == 1
-    assert ledger(seeded.customer_wallet, "AVAILABLE") == -TOTAL
+    # The top-up was consumed by the hold, and the hold by the charge.
+    assert ledger(seeded.customer_wallet, "AVAILABLE") == Decimal("0.00")
     assert ledger(seeded.customer_wallet, "HELD") == Decimal("0.00")
     assert ledger(seeded.platform_wallet, "AVAILABLE") == FEE
     assert ledger(seeded.agent_wallet, "AVAILABLE") == Decimal("1.50")
