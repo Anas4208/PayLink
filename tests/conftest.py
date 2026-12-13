@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
+from seed_data import SEED_SERVICES
 
 TEST_DATABASE_URL_ENV = "PAYLINK_TEST_DATABASE_URL"
 
@@ -120,6 +121,12 @@ def ledger(conn) -> Callable[[UUID, str], Decimal]:
 
 
 def seed(conn) -> Seeded:
+    """The rows tests run against, taken from tests/seed_data.py.
+
+    Every active service gets its rule here, because a service without one
+    refuses payments now; the module is where a missing or undocumented fee
+    gets caught, before a test ever needs a database.
+    """
     customer_id = conn.execute(
         "INSERT INTO customers (phone, password_hash) VALUES (%s, %s) RETURNING id",
         ("+201000000001", "not-a-real-hash"),
@@ -128,34 +135,37 @@ def seed(conn) -> Seeded:
         "INSERT INTO agents (name, phone) VALUES (%s, %s) RETURNING id",
         ("Agent One", "+201000000002"),
     ).fetchone()[0]
-    biller_id = conn.execute(
-        "INSERT INTO billers (code, name, protocol) "
-        "VALUES ('TOPUPNET', 'TopUpNet', 'REST_ASYNC') RETURNING id"
-    ).fetchone()[0]
-    service_id = conn.execute(
-        "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
-        "VALUES (%s, 'Mobile top-up', 5.00, 10000.00) RETURNING id",
-        (biller_id,),
-    ).fetchone()[0]
-    conn.execute(
-        "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'PERCENTAGE_MIN', %s)",
-        (service_id, Jsonb({"rate": "0.015", "min": "1.00"})),
-    )
-    # A second biller, so a test can send a payment through the synchronous
-    # adapter and let the poller find it by service.
-    electroco_biller_id = conn.execute(
-        "INSERT INTO billers (code, name, protocol) "
-        "VALUES ('ELECTROCO', 'ElectroCo', 'REST_JSON') RETURNING id"
-    ).fetchone()[0]
-    electroco_service_id = conn.execute(
-        "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
-        "VALUES (%s, 'Electricity', 5.00, 10000.00) RETURNING id",
-        (electroco_biller_id,),
-    ).fetchone()[0]
-    conn.execute(
-        "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'PERCENTAGE_MIN', %s)",
-        (electroco_service_id, Jsonb({"rate": "0.015", "min": "1.00"})),
-    )
+
+    billers: dict[str, UUID] = {}
+    services: dict[str, UUID] = {}
+    for service in SEED_SERVICES:
+        billers[service.biller_code] = conn.execute(
+            "INSERT INTO billers (code, name, protocol) VALUES (%s, %s, %s) RETURNING id",
+            (service.biller_code, service.biller_name, service.protocol),
+        ).fetchone()[0]
+        services[service.biller_code] = conn.execute(
+            "INSERT INTO biller_services (biller_id, name, min_amount, max_amount) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (
+                billers[service.biller_code],
+                service.name,
+                Decimal(service.min_amount),
+                Decimal(service.max_amount),
+            ),
+        ).fetchone()[0]
+        for rule in service.rules:
+            conn.execute(
+                "INSERT INTO fee_rules (service_id, kind, params, promo_start, promo_end) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (
+                    services[service.biller_code],
+                    rule.kind,
+                    Jsonb(rule.params),
+                    rule.promo_start,
+                    rule.promo_end,
+                ),
+            )
+
     admin_id = conn.execute(
         "INSERT INTO admin_users (email, role) VALUES (%s, 'SUPPORT') RETURNING id",
         ("support@paylink.test",),
@@ -164,10 +174,10 @@ def seed(conn) -> Seeded:
         customer_id=customer_id,
         agent_id=agent_id,
         admin_id=admin_id,
-        biller_id=biller_id,
-        service_id=service_id,
-        electroco_biller_id=electroco_biller_id,
-        electroco_service_id=electroco_service_id,
+        biller_id=billers["TOPUPNET"],
+        service_id=services["TOPUPNET"],
+        electroco_biller_id=billers["ELECTROCO"],
+        electroco_service_id=services["ELECTROCO"],
         customer_wallet=create_wallet(conn, "CUSTOMER", customer_id),
         agent_wallet=create_wallet(conn, "AGENT", agent_id),
         platform_wallet=create_wallet(conn, "PLATFORM", uuid4()),
