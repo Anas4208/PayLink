@@ -200,6 +200,37 @@ def _insert_payment(
     )
 
 
+def _require_customer(conn: psycopg.Connection, customer_id: UUID) -> None:
+    """The account exists and may pay: not blocked, and not blocked until later."""
+    customer = _fetchone(
+        conn, "SELECT blocked, blocked_until FROM customers WHERE id = %s", (customer_id,)
+    )
+    if customer is None:
+        raise NotFoundError(f"no customer {customer_id}")
+    blocked_until = customer["blocked_until"]
+    if customer["blocked"] or (
+        blocked_until is not None and blocked_until > datetime.now(timezone.utc)
+    ):
+        raise AccountBlocked("this customer account is blocked")
+
+
+def _require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> None:
+    """The service exists, is on, and the amount is inside its range."""
+    service = _fetchone(
+        conn,
+        "SELECT min_amount, max_amount, active FROM biller_services WHERE id = %s",
+        (service_id,),
+    )
+    if service is None:
+        raise NotFoundError(f"no service {service_id}")
+    if not service["active"]:
+        raise ValidationError("this service is not active")
+    if not service["min_amount"] <= amount <= service["max_amount"]:
+        raise ValidationError(
+            f"amount must be between {service['min_amount']} and {service['max_amount']}"
+        )
+
+
 def _fee_for(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> Decimal:
     """The service's fee for this amount. No rule means no fee."""
     rule = _fetchone(
@@ -274,30 +305,8 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
                 )
             return CreateResult(payment=_payment_from_row(replay), replayed=True)
 
-        customer = _fetchone(
-            conn, "SELECT blocked, blocked_until FROM customers WHERE id = %s", (cmd.customer_id,)
-        )
-        if customer is None:
-            raise NotFoundError(f"no customer {cmd.customer_id}")
-        blocked_until = customer["blocked_until"]
-        if customer["blocked"] or (
-            blocked_until is not None and blocked_until > datetime.now(timezone.utc)
-        ):
-            raise AccountBlocked("this customer account is blocked")
-
-        service = _fetchone(
-            conn,
-            "SELECT min_amount, max_amount, active FROM biller_services WHERE id = %s",
-            (cmd.service_id,),
-        )
-        if service is None:
-            raise NotFoundError(f"no service {cmd.service_id}")
-        if not service["active"]:
-            raise ValidationError("this service is not active")
-        if not service["min_amount"] <= cmd.amount <= service["max_amount"]:
-            raise ValidationError(
-                f"amount must be between {service['min_amount']} and {service['max_amount']}"
-            )
+        _require_customer(conn, cmd.customer_id)
+        _require_service(conn, cmd.service_id, cmd.amount)
 
         fee = _fee_for(conn, cmd.service_id, cmd.amount)
         payment_id = _insert_payment(conn, cmd, fee, cmd.amount + fee)
@@ -485,12 +494,15 @@ def _insert_callback(
     return None if row is None else row["id"]
 
 
-def _mark_not_applied(conn: psycopg.Connection, callback_id: UUID, reason: str) -> None:
-    """Keep the callback row and record why the payment did not move."""
+def _stored_not_applied(
+    conn: psycopg.Connection, callback_id: UUID, payment: Payment | None, reason: str
+) -> CallbackResult:
+    """Keep the callback row, record why the payment did not move, change nothing else."""
     conn.execute(
         "UPDATE processed_callbacks SET payload = payload || %s::jsonb WHERE id = %s",
         (Jsonb({"applied": False, "reason": reason}), callback_id),
     )
+    return CallbackResult(duplicate=False, payment=payment, applied=False, reason=reason)
 
 
 def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackResult:
@@ -518,28 +530,18 @@ def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackR
                 duplicate=True, payment=payment, applied=False, reason="duplicate"
             )
         elif payment is None:
-            _mark_not_applied(conn, callback_id, "unknown_reference")
             unknown = True
-            result = CallbackResult(
-                duplicate=False, payment=None, applied=False, reason="unknown_reference"
-            )
+            result = _stored_not_applied(conn, callback_id, None, "unknown_reference")
         elif event.amount != payment.amount:
-            _mark_not_applied(conn, callback_id, "amount_mismatch")
-            result = CallbackResult(
-                duplicate=False, payment=payment, applied=False, reason="amount_mismatch"
-            )
+            result = _stored_not_applied(conn, callback_id, payment, "amount_mismatch")
         else:
             try:
                 # A savepoint, so a refused transition keeps the callback row.
                 with conn.transaction():
                     applied = apply_biller_outcome(conn, payment.id, _payment_result(event))
             except InvalidTransition:
-                _mark_not_applied(conn, callback_id, "conflict")
-                result = CallbackResult(
-                    duplicate=False,
-                    payment=_lock_payment(conn, payment.id),
-                    applied=False,
-                    reason="conflict",
+                result = _stored_not_applied(
+                    conn, callback_id, _lock_payment(conn, payment.id), "conflict"
                 )
             else:
                 result = CallbackResult(duplicate=False, payment=applied, applied=True)
