@@ -43,7 +43,11 @@ SEED_SERVICES: tuple[SeedService, ...] = (
         min_amount="5.00",
         max_amount="10000.00",
         rules=(
-            SeedRule(kind="PERCENTAGE_MIN", params={"rate": "0.015", "min": "1.00"}),
+            SeedRule(
+                kind="PERCENTAGE_MIN",
+                params={"rate": "0.015", "min": "1.00"},
+                source="docs/requirements.md US-18: a top-up is 1.5% with a 1 EGP minimum",
+            ),
         ),
     ),
     SeedService(
@@ -54,7 +58,11 @@ SEED_SERVICES: tuple[SeedService, ...] = (
         min_amount="5.00",
         max_amount="10000.00",
         rules=(
-            SeedRule(kind="PERCENTAGE_MIN", params={"rate": "0.015", "min": "1.00"}),
+            SeedRule(
+                kind="FIXED",
+                params={"fee": "2.50"},
+                source="docs/requirements.md US-18: electricity or water, fee 2.50 EGP",
+            ),
         ),
     ),
 )
