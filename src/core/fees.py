@@ -26,10 +26,11 @@ commission_for() says what the commission would be.
 from __future__ import annotations
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 __all__ = [
@@ -54,6 +55,8 @@ __all__ = [
 MONEY_QUANTUM = Decimal("0.01")  # EGP has two decimals, and no fee is finer
 ZERO_FEE = Decimal("0.00")
 AGENT_COMMISSION_RATE = Decimal("0.40")  # US-19: 40% of the service fee
+
+logger = logging.getLogger(__name__)
 
 
 class FeeRuleError(ValueError):
@@ -242,9 +245,10 @@ _RULE_BUILDERS: dict[str, Callable[[Mapping[str, object]], FeeStrategy]] = {
 class FeeRule:
     """One fee_rules row. kind picks the shape of params.
 
-    service_id None means the row applies to every service. effective_from is
-    the day the row starts applying; None means it always has, and the row's
-    created_at stands in until the table grows a column of its own.
+    service_id names the service the row prices; the column is NOT NULL, so
+    every row prices exactly one service. effective_from is the day the row
+    starts applying, and it comes from the column of the same name, which 0002
+    made NOT NULL: there is no stand-in for it and no fallback to created_at.
     """
 
     kind: str
@@ -253,7 +257,6 @@ class FeeRule:
     promo_end: date | None = None
     service_id: str | None = None
     effective_from: date | None = None
-    created_at: datetime | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> FeeRule:
@@ -264,8 +267,7 @@ class FeeRule:
             promo_start=_as_date(row.get("promo_start")),
             promo_end=_as_date(row.get("promo_end")),
             service_id=None if row.get("service_id") is None else str(row["service_id"]),
-            effective_from=_as_date(row.get("effective_from") or row.get("created_at")),
-            created_at=_as_moment(row.get("created_at")),
+            effective_from=_as_date(row["effective_from"]),
         )
 
     @property
@@ -324,38 +326,16 @@ def _as_date(value: object) -> date | None:
     raise FeeRuleError(f"not a date: {value!r}")
 
 
-def _as_moment(value: object) -> datetime | None:
-    """A timestamp from a datetime, a date or an ISO string."""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, date):
-        return datetime(value.year, value.month, value.day)
-    if isinstance(value, str):
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            pass
-    raise FeeRuleError(f"not a timestamp: {value!r}")
-
-
 def _applicable(
     rules: Sequence[FeeRule], *, service_id: str, day: date
 ) -> list[FeeRule]:
-    """The rows that could price this service on this day."""
+    """The rows for this service that have started by this day."""
     return [
         rule
         for rule in rules
-        if rule.service_id in (None, service_id)
+        if rule.service_id == service_id
         and (rule.effective_from is None or rule.effective_from <= day)
     ]
-
-
-def _most_specific(rules: Sequence[FeeRule], *, service_id: str) -> list[FeeRule]:
-    """An exact service row beats an all-services row, which is the fallback."""
-    exact = [rule for rule in rules if rule.service_id == service_id]
-    return exact or list(rules)
 
 
 def _live_promos(rules: Sequence[FeeRule], day: date) -> list[FeeRule]:
@@ -372,18 +352,8 @@ def _newest_start(rules: Sequence[FeeRule]) -> list[FeeRule]:
     return [rule for rule in rules if rule.effective_from == latest]
 
 
-def _written_at(rule: FeeRule) -> float:
-    """created_at as a number, so rows written at the same moment compare equal."""
-    if rule.created_at is None:
-        return float("-inf")
-    moment = rule.created_at
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.timestamp()
-
-
 def _contents(rule: FeeRule) -> tuple[str, str, str, str, str]:
-    """A fixed order over a row's own values, for rows written at the same moment."""
+    """A fixed order over a row's own values, for rows that tie on the fee too."""
     return (
         rule.kind,
         json.dumps(rule.params, sort_keys=True, default=str),
@@ -393,31 +363,59 @@ def _contents(rule: FeeRule) -> tuple[str, str, str, str, str]:
     )
 
 
-def _tie_break(rule: FeeRule) -> tuple[float, tuple[str, str, str, str, str]]:
-    """The row written last is the correction; then a fixed order over contents."""
-    return (_written_at(rule), _contents(rule))
+def _lowest_fee(
+    rules: Sequence[FeeRule], *, amount: Decimal, day: date, service_id: str
+) -> FeeRule:
+    """The cheapest of the rows that tie on the start date, and an anomaly.
+
+    Two rows for one service starting the same day is a data mistake, so the
+    engine charges the lower of the two, which is the one a customer would
+    expect, and logs it for whoever owns the fee table.
+    """
+    ranked = sorted(
+        ((quote_fee(amount, rule, today=day).fee, _contents(rule), rule) for rule in rules),
+        key=lambda row: (row[0], row[1]),
+    )
+    logger.warning(
+        "fee rule anomaly: %d rules for service %s start on the same day (%s); "
+        "the lower fee decided, the %s rule",
+        len(rules),
+        service_id,
+        ", ".join(rule.kind for _, _, rule in ranked),
+        ranked[0][2].kind,
+    )
+    return ranked[0][2]
 
 
 def select_fee_rule(
-    rules: Sequence[FeeRule], *, service_id: str, today: date | None = None
+    rules: Sequence[FeeRule],
+    *,
+    service_id: str,
+    amount: Decimal,
+    today: date | None = None,
 ) -> FeeRule:
-    """Which of the fee_rules rows prices a payment for this service today.
+    """Which of this service's fee_rules rows prices a payment today.
 
-    Five steps, in order: keep the rows that apply, take the most specific ones,
-    prefer a promotion that covers the day, take the newest effective start among
-    what is left, then break any remaining tie on the row written last and,
-    failing that, on a fixed order over its contents. Nothing depends on the
-    order the rows arrive in.
+    Three steps, in order: keep the rows for this service that have started,
+    prefer a promotion that covers the day, take the latest effective_from among
+    what is left. If more than one row survives that, the lower fee wins and the
+    engine logs an anomaly, because two rows for one service starting the same
+    day is a data mistake someone should look at. Rows that tie on the fee as
+    well are settled by a fixed order over their contents, so the answer never
+    depends on the order they arrive in.
+
+    fee_rules.service_id is NOT NULL, so every candidate is a row for this
+    service: there is no all-services row and no specificity fallback.
     """
     day = today if today is not None else date.today()
     candidates = _applicable(rules, service_id=service_id, day=day)
     if not candidates:
         raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
-    pool = _most_specific(candidates, service_id=service_id)
-    live = _live_promos(pool, day)
-    if live:
-        pool = live
-    return max(_newest_start(pool), key=_tie_break)
+    pool = _live_promos(candidates, day) or candidates
+    newest = _newest_start(pool)
+    if len(newest) == 1:
+        return newest[0]
+    return _lowest_fee(newest, amount=amount, day=day, service_id=service_id)
 
 
 def fee_for_service(
@@ -432,7 +430,7 @@ def fee_for_service(
     The one lookup the API layer and create_payment need. It prices nothing
     itself, so there is a single place that answers "what does this cost today".
     """
-    rule = select_fee_rule(rules, service_id=service_id, today=today)
+    rule = select_fee_rule(rules, service_id=service_id, amount=amount, today=today)
     return quote_fee(amount, rule, today=today).fee
 
 

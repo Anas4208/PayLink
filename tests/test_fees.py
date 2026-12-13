@@ -265,6 +265,7 @@ def test_a_promo_rule_with_no_end_date_is_refused_from_a_table_row():
         "params": {"fee": "2.50"},
         "promo_start": PROMO_START,
         "promo_end": None,
+        "effective_from": "2026-01-01",
     }
     with pytest.raises(FeeRuleError):
         FeeRule.from_row(row).strategy(today=date(2026, 12, 15))
@@ -345,7 +346,7 @@ def test_a_float_amount_is_refused():
 
 def test_a_float_inside_the_params_is_refused():
     with pytest.raises(FeeRuleError):
-        FeeRule.from_row({"kind": "FIXED", "params": {"fee": 2.5}}).strategy()
+        FeeRule(kind="FIXED", params={"fee": 2.5}).strategy()
 
 
 def test_a_negative_amount_is_refused():
@@ -355,21 +356,19 @@ def test_a_negative_amount_is_refused():
 
 def test_an_unknown_fee_kind_is_refused():
     with pytest.raises(FeeRuleError):
-        FeeRule.from_row({"kind": "SLIDING", "params": {}}).strategy()
+        FeeRule(kind="SLIDING", params={}).strategy()
 
 
 def test_a_missing_param_is_refused():
     with pytest.raises(FeeRuleError):
-        FeeRule.from_row({"kind": "PERCENTAGE_MIN", "params": {"rate": "0.015"}}).strategy()
+        FeeRule(kind="PERCENTAGE_MIN", params={"rate": "0.015"}).strategy()
 
 
 def test_a_tiered_rule_must_end_in_an_open_tier():
     with pytest.raises(FeeRuleError):
-        FeeRule.from_row(
-            {
-                "kind": "TIERED",
-                "params": {"tiers": [{"up_to": "200.00", "fee": "2.00"}]},
-            }
+        FeeRule(
+            kind="TIERED",
+            params={"tiers": [{"up_to": "200.00", "fee": "2.00"}]},
         ).strategy()
 
 
