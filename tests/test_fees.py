@@ -15,6 +15,10 @@ Every expectation here comes from the spec, not from an implementation:
                                       FixedFee, PercentageFee, TieredFee and
                                       PromotionFee implementations
 
+Two review decisions from Anas on 13 Dec are pinned in the selection section:
+a promotion must have an end date, and when several rules match, an exact
+service row beats an all-services row before the later start date is compared.
+
 The engine is pure: a fee_rules row and an amount in, money out. It reads no
 database, calls no biller, and the date it judges a promotion against is passed
 in rather than read from the clock.
@@ -32,6 +36,7 @@ import pytest
 
 from src.core.fees import (
     AGENT_COMMISSION_RATE,
+    AmbiguousFeeRule,
     FeeQuote,
     FeeRule,
     FeeRuleError,
@@ -42,6 +47,7 @@ from src.core.fees import (
     commission_for,
     quote_fee,
     round_money,
+    select_fee_rule,
 )
 
 # The rules below are the spec's three fee shapes, written exactly as the
@@ -213,13 +219,29 @@ def test_the_fee_is_normal_one_day_outside_the_promotion(today):
     assert quote_fee(money("350.00"), promo, today=today).fee == money("2.50")
 
 
-def test_an_open_ended_promotion_runs_from_its_start_date_onwards():
+def test_a_promo_rule_with_no_end_date_is_refused():
+    # Anas, 13 Dec: a promotion has to end. A standing fee may run indefinitely.
     promo = promoted(ELECTRICITY, PROMO_START, None)
-    assert quote_fee(money("350.00"), promo, today=date(2026, 11, 30)).fee == money(
+    with pytest.raises(FeeRuleError):
+        promo.strategy(today=date(2026, 12, 15))
+
+
+def test_a_promo_rule_with_no_end_date_is_refused_from_a_table_row():
+    row = {
+        "kind": "FIXED",
+        "params": {"fee": "2.50"},
+        "promo_start": PROMO_START,
+        "promo_end": None,
+    }
+    with pytest.raises(FeeRuleError):
+        FeeRule.from_row(row).strategy(today=date(2026, 12, 15))
+
+
+def test_a_standing_fee_with_no_end_date_runs_indefinitely():
+    # The same rule without a promotion: nothing to end.
+    assert quote_fee(money("350.00"), ELECTRICITY, today=date(2030, 6, 1)).fee == money(
         "2.50"
     )
-    assert quote_fee(money("350.00"), promo, today=PROMO_START).fee == money("0.00")
-    assert quote_fee(money("350.00"), promo, today=date(2030, 6, 1)).fee == money("0.00")
 
 
 def test_a_promotion_with_only_an_end_date_runs_up_to_it():
@@ -338,3 +360,126 @@ def test_a_strategy_only_needs_the_amount():
     assert TieredFee(
         tiers=[(money("200.00"), money("2.00")), (None, money("4.00"))]
     ).calculate(money("200.01")) == money("4.00")
+
+
+# --- Which rule applies when several match ----------------------------------
+# Anas, 13 Dec: an exact service row beats an all-services row, and the later
+# effective start date wins among equally specific rows. The tie-break after
+# that is still undecided, so two rows that are equally specific and start on
+# the same day are refused instead of one being picked silently.
+
+ELECTROCO_SERVICE = "svc-electroco-electricity"
+
+
+def table_rule(
+    fee: str,
+    *,
+    service_id: str | None = None,
+    effective_from: date | None = None,
+) -> FeeRule:
+    """One fee_rules row: service_id None means it applies to every service."""
+    return FeeRule(
+        kind="FIXED",
+        params={"fee": fee},
+        service_id=service_id,
+        effective_from=effective_from,
+    )
+
+
+def test_an_exact_service_row_beats_an_all_services_row():
+    everywhere = table_rule("9.00")
+    exact = table_rule("2.50", service_id=ELECTROCO_SERVICE)
+    chosen = select_fee_rule(
+        [everywhere, exact], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is exact
+    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
+        "2.50"
+    )
+
+
+def test_the_all_services_row_is_used_when_no_exact_row_matches():
+    everywhere = table_rule("9.00")
+    other_service = table_rule("2.50", service_id="svc-aquaco-water")
+    chosen = select_fee_rule(
+        [everywhere, other_service], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is everywhere
+
+
+def test_the_later_effective_start_wins_among_equally_specific_rows():
+    older = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
+    newer = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 12, 1))
+    chosen = select_fee_rule(
+        [older, newer], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is newer
+    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
+        "3.00"
+    )
+
+
+def test_a_rule_that_starts_in_the_future_is_not_used_yet():
+    current = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
+    future = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2027, 1, 1))
+    chosen = select_fee_rule(
+        [current, future], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is current
+
+
+def test_a_row_with_no_start_date_is_the_oldest_candidate():
+    undated = table_rule("2.50", service_id=ELECTROCO_SERVICE)
+    dated = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 1, 1))
+    chosen = select_fee_rule(
+        [undated, dated], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is dated
+
+
+def test_two_equally_specific_rows_with_the_same_start_are_refused():
+    first = table_rule("2.50", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 12, 1))
+    second = table_rule("3.00", service_id=ELECTROCO_SERVICE, effective_from=date(2026, 12, 1))
+    with pytest.raises(AmbiguousFeeRule) as raised:
+        select_fee_rule(
+            [first, second], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+        )
+    assert "undecided" in str(raised.value)
+
+
+def test_no_matching_rule_is_refused():
+    with pytest.raises(FeeRuleError):
+        select_fee_rule(
+            [table_rule("2.50", service_id="svc-aquaco-water")],
+            service_id=ELECTROCO_SERVICE,
+            today=date(2026, 12, 13),
+        )
+
+
+def test_an_empty_table_is_refused():
+    with pytest.raises(FeeRuleError):
+        select_fee_rule([], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13))
+
+
+def test_selection_uses_the_row_creation_date_as_the_effective_start():
+    # fee_rules has no effective_from column, so created_at is what it has.
+    older = {
+        "kind": "FIXED",
+        "params": {"fee": "2.50"},
+        "service_id": ELECTROCO_SERVICE,
+        "created_at": "2026-01-01T00:00:00+02:00",
+    }
+    newer = {
+        "kind": "FIXED",
+        "params": {"fee": "3.00"},
+        "service_id": ELECTROCO_SERVICE,
+        "created_at": "2026-12-01T00:00:00+02:00",
+    }
+    chosen = select_fee_rule(
+        [FeeRule.from_row(older), FeeRule.from_row(newer)],
+        service_id=ELECTROCO_SERVICE,
+        today=date(2026, 12, 13),
+    )
+    assert quote_fee(money("350.00"), chosen, today=date(2026, 12, 13)).fee == money(
+        "3.00"
+    )
