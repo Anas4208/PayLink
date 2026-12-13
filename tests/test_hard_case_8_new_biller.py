@@ -109,7 +109,8 @@ def test_netco_pay_writes_the_payment_to_the_days_batch_file(batch_dir):
     result = NetCoBiller().pay(request_for())
 
     assert result.outcome is BillerOutcome.PENDING
-    assert result.biller_reference.startswith("NC-")
+    # No reference yet: NetCo's own arrives with the result file.
+    assert result.biller_reference is None
     batches = sorted(batch_dir.glob("payments-*.csv"))
     assert len(batches) == 1
     with batches[0].open(newline="", encoding="utf-8") as handle:
