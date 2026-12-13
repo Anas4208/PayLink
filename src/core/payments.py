@@ -540,6 +540,21 @@ def apply_biller_outcome(
     )
 
 
+def unknown_result(biller: str, payment: Payment, error: Exception) -> PaymentResult:
+    """No answer is not an answer.
+
+    A timeout or an unreachable biller becomes the outcome that already maps to
+    UNKNOWN, so there is one rule for "we do not know yet" and not two.
+    """
+    return PaymentResult(
+        biller=biller,
+        reference=payment.reference,
+        outcome=BillerOutcome.NOT_FOUND,
+        amount=payment.amount,
+        error_message=f"{type(error).__name__}: {error}",
+    )
+
+
 def _payment_result(event: CallbackEvent) -> PaymentResult:
     return PaymentResult(
         biller=event.biller,
@@ -899,14 +914,8 @@ def pay_bill(
             deadline_seconds=cmd.deadline_seconds,
         )
     except (BillerTimeout, BillerUnavailable) as error:
-        # Not an answer: UNKNOWN keeps the hold and lets the re-query settle it.
-        result = PaymentResult(
-            biller=biller.code,
-            reference=payment.reference,
-            outcome=BillerOutcome.NOT_FOUND,
-            amount=payment.amount,
-            error_message=f"{type(error).__name__}: {error}",
-        )
+        # UNKNOWN keeps the hold and lets the re-query settle it.
+        result = unknown_result(biller.code, payment, error)
 
     with conn.transaction():
         try:
