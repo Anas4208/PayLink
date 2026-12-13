@@ -47,6 +47,7 @@ import re
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import psycopg
@@ -89,7 +90,6 @@ class Migration:
 
     version: str
     filename: str
-    path: Path
     sql: str
     checksum: str
 
@@ -100,7 +100,7 @@ class Applied:
 
     filename: str
     checksum: str
-    applied_at: object
+    applied_at: datetime | None
 
 
 def checksum_of(data: bytes) -> str:
@@ -129,7 +129,6 @@ def read_migration(path: Path) -> Migration:
     return Migration(
         version=match["version"],
         filename=path.name,
-        path=path,
         sql=sql,
         checksum=checksum_of(data),
     )
@@ -152,7 +151,10 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
 
 
 def table_exists(conn: psycopg.Connection) -> bool:
-    row = conn.execute("SELECT to_regclass('public.schema_migrations') IS NOT NULL").fetchone()
+    # Unqualified on purpose: to_regclass follows search_path, so a database
+    # whose tables live outside public (the migration tests use a scratch
+    # schema) is read where the runner actually writes.
+    row = conn.execute("SELECT to_regclass('schema_migrations') IS NOT NULL").fetchone()
     return bool(row and row[0])
 
 
@@ -162,6 +164,13 @@ def applied_rows(conn: psycopg.Connection) -> dict[str, Applied]:
         version: Applied(filename=filename, checksum=checksum, applied_at=applied_at)
         for version, filename, checksum, applied_at in rows
     }
+
+
+def history(conn: psycopg.Connection) -> dict[str, Applied]:
+    """What has been applied here, or nothing when the ledger is not there yet."""
+    if not table_exists(conn):
+        return {}
+    return applied_rows(conn)
 
 
 def ensure_table(conn: psycopg.Connection) -> None:
@@ -195,15 +204,15 @@ def pending(applied: dict[str, Applied], migrations: Sequence[Migration]) -> lis
     return [migration for migration in migrations if migration.version not in applied]
 
 
-def run_up(conn: psycopg.Connection, migrations: Sequence[Migration], out=sys.stdout) -> int:
-    """Apply every pending migration. Returns how many were applied."""
+def run_up(conn: psycopg.Connection, migrations: Sequence[Migration], out=sys.stdout) -> None:
+    """Apply every pending migration. The report goes to ``out``; the exit code says success."""
     ensure_table(conn)
-    applied = applied_rows(conn)
+    applied = history(conn)
     check_history(applied, migrations)
     todo = pending(applied, migrations)
     if not todo:
         print(f"up to date: {len(applied)} applied, nothing pending", file=out)
-        return 0
+        return
 
     highest_applied = max(applied, default=None)
     for migration in todo:
@@ -220,17 +229,14 @@ def run_up(conn: psycopg.Connection, migrations: Sequence[Migration], out=sys.st
             conn.execute(INSERT_SQL, (migration.version, migration.filename, migration.checksum))
         print(f"applied {migration.filename}", file=out)
     print(f"applied {len(todo)} migration(s); {len(applied) + len(todo)} in total", file=out)
-    return len(todo)
 
 
-def run_status(conn: psycopg.Connection, migrations: Sequence[Migration], out=sys.stdout) -> int:
+def run_status(conn: psycopg.Connection, migrations: Sequence[Migration], out=sys.stdout) -> None:
     """Print one line per migration: applied or pending."""
     print(f"migrations in {MIGRATIONS_DIR}", file=out)
-    if not table_exists(conn):
-        print("schema_migrations does not exist: nothing has been applied yet", file=out)
-        applied: dict[str, Applied] = {}
-    else:
-        applied = applied_rows(conn)
+    applied = history(conn)
+    if not applied:
+        print("schema_migrations is empty: nothing has been applied yet", file=out)
     print(f"{'VERSION':<8} {'STATE':<8} {'APPLIED AT':<20} FILENAME", file=out)
     for migration in migrations:
         row = applied.get(migration.version)
@@ -251,7 +257,6 @@ def run_status(conn: psycopg.Connection, migrations: Sequence[Migration], out=sy
     except MigrationError as exc:
         print(f"drift: {exc}", file=out)
     print(f"{len(applied)} applied, {len(pending(applied, migrations))} pending", file=out)
-    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -283,8 +288,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         conn.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         if args.command == "up":
             run_up(conn, migrations)
-            return 0
-        return run_status(conn, migrations)
+        else:
+            run_status(conn, migrations)
+        return 0
     except MigrationError as exc:
         print(f"migrate: {exc}", file=sys.stderr)
         return 1
