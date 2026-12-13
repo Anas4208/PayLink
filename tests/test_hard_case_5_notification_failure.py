@@ -71,11 +71,12 @@ class BlockingProvider(Channel):
         self.sent.append(message)
 
 
-def a_notifier(provider: Channel, *, attempts: int = 3, sleeps: list[float] | None = None):
+def a_notifier(provider: Channel, *, sleeps: list[float] | None = None):
+    """A notifier on the real attempt limit, with the backoff recorded, not slept."""
     recorded = sleeps if sleeps is not None else []
     return Notifier(
         {ChannelKind.SMS: provider},
-        policy=RetryPolicy(attempts=attempts, base_delay_seconds=0.0, factor=2.0),
+        policy=RetryPolicy(base_delay_seconds=0.0, factor=2.0),
         sleep=recorded.append,
     )
 

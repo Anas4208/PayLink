@@ -80,12 +80,16 @@ class BlockingProvider(Channel):
         self.sent.append(message)
 
 
-def a_notifier(providers: dict, *, attempts: int = 3, sleeps: list[float] | None = None):
-    """A notifier whose backoff is recorded instead of slept."""
+def a_notifier(providers: dict, *, sleeps: list[float] | None = None):
+    """A notifier whose backoff is recorded instead of slept.
+
+    It takes the policy's own attempt limit, so a test that counts attempts is
+    counting the number the system would really use.
+    """
     recorded = sleeps if sleeps is not None else []
     return Notifier(
         providers,
-        policy=RetryPolicy(attempts=attempts, base_delay_seconds=0.5, factor=2.0),
+        policy=RetryPolicy(base_delay_seconds=0.5, factor=2.0),
         sleep=recorded.append,
     )
 
