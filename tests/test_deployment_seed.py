@@ -62,7 +62,8 @@ def test_every_seeded_fee_names_where_the_value_is_documented():
     for seeded in SERVICES:
         for rule in seeded.rules:
             assert rule.source, f"{seeded.name}: {rule.kind} has no source"
-            assert (ROOT / rule.source.split()[0]).is_file(), f"{seeded.name}: {rule.source}"
+            cited = ROOT / rule.source.split()[0].rstrip(":")
+            assert cited.is_file(), f"{seeded.name}: {rule.source}"
 
 
 def test_the_seeded_limits_are_the_documented_five_to_ten_thousand():
