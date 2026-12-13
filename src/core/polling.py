@@ -35,7 +35,7 @@ from src.billers.interface import (
     BillerTimeout,
     BillerUnavailable,
 )
-from src.billers.models import BillerOutcome, PaymentResult
+from src.billers.models import PaymentResult
 from src.core import payments
 from src.core.errors import InvalidTransition, NotFoundError
 from src.core.types import Payment, PaymentState
@@ -123,23 +123,21 @@ def poll_payment(
             payment.reference, deadline_seconds=DEFAULT_DEADLINE_SECONDS
         )
     except (BillerTimeout, BillerUnavailable) as error:
-        # Silence is not an answer: UNKNOWN keeps the hold and asks again later.
-        result = PaymentResult(
-            biller=biller.code,
-            reference=payment.reference,
-            outcome=BillerOutcome.NOT_FOUND,
-            amount=payment.amount,
-            error_message=f"{type(error).__name__}: {error}",
-        )
+        result = payments.unknown_result(biller.code, payment, error)
 
+    return _apply_answer(conn, payment, result, moment)
+
+
+def _apply_answer(
+    conn: psycopg.Connection, payment: Payment, result: PaymentResult, moment: datetime
+) -> Payment:
+    """Apply one answer in its own transaction, and move the clock with it."""
     with conn.transaction():
         try:
             updated = payments.apply_biller_outcome(conn, payment.id, result)
         except InvalidTransition:
             # A callback or another worker settled it while we were asking.
-            payments.schedule_recheck(
-                conn, payment.id, payment.check_attempts, settled=True
-            )
+            payments.schedule_recheck(conn, payment.id, payment.check_attempts, settled=True)
             return payments.get_payment(conn, payment_id=payment.id)
         payments.schedule_recheck(
             conn,
