@@ -241,7 +241,7 @@ def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger,
     assert notifier.wait_until_idle()
     delivery = notifier.deliveries[0]
     assert delivery.status is DeliveryStatus.UNDELIVERED
-    assert delivery.attempts == 3  # section 2.6: three attempts, then undelivered
+    assert delivery.attempts == 4  # the first send plus three retries, then undelivered
 
 
 # --- and Unknown is never refunded on its own ------------------------------

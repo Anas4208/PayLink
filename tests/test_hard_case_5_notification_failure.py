@@ -97,13 +97,14 @@ def test_a_payment_completes_even_when_the_sms_provider_is_down(conn, seeded, le
     assert ledger(seeded.platform_wallet, "AVAILABLE") == FEE
     assert ledger(seeded.agent_wallet, "AVAILABLE") == COMMISSION
 
-    # And the message was retried the brief's three times, then given up on.
+    # And the message was tried four times (the first send plus three retries),
+    # then given up on. Anas settled the count on 2026-12-13.
     assert notifier.wait_until_idle(timeout=5)
     delivery = notifier.deliveries[0]
     assert delivery.status is DeliveryStatus.UNDELIVERED
-    assert delivery.attempts == 3
+    assert delivery.attempts == 4
     assert delivery.message.reference == payment.reference
-    assert len(sms.refused) == 3
+    assert len(sms.refused) == 4
     assert sms.sent == []
     notifier.stop()
 

@@ -163,20 +163,21 @@ def test_a_provider_that_never_answers_marks_the_message_undelivered():
 
     delivery = notifier.deliveries[0]
     assert delivery.status is DeliveryStatus.UNDELIVERED
-    assert delivery.attempts == 3
+    assert delivery.attempts == 4
     assert "down" in (delivery.last_error or "")
     assert sms.sent == []
-    assert sleeps == [0.5, 1.0]
+    assert sleeps == [0.5, 1.0, 2.0]  # no wait after the last attempt
     notifier.stop()
 
 
 def test_the_briefs_retry_rule_is_the_default_policy():
     policy = RetryPolicy()
 
-    assert policy.attempts == 3
+    assert policy.attempts == 4  # the first send plus three retries
     assert policy.delay_for(1) == 0.5
     assert policy.delay_for(2) == 1.0
     assert policy.delay_for(3) == 2.0
+    assert policy.delay_for(4) == 4.0
 
 
 def test_a_channel_with_no_provider_is_undelivered_without_retrying():
