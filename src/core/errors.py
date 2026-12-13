@@ -37,3 +37,7 @@ class AccountBlocked(CoreError):
 
 class LimitExceeded(CoreError):
     """Single-payment or daily limit."""
+
+
+class ReferenceExhausted(CoreError):
+    """Every generated reference was already taken. Never reuse one."""

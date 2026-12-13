@@ -33,6 +33,13 @@ from src.core.types import NewPayment, PaymentState
 REFERENCE_SHAPE = re.compile(r"PL[0-9A-F]{12}")
 COMMISSION = Decimal("1.50")  # 40% of the 3.75 fee
 
+# The status string the biller puts in the body for each outcome.
+STATUS_FOR = {
+    BillerOutcome.ACCEPTED: "SUCCESS",
+    BillerOutcome.REJECTED: "FAILED",
+    BillerOutcome.PENDING: "PENDING",
+}
+
 
 def callback_event(
     *,
@@ -50,7 +57,7 @@ def callback_event(
         outcome=outcome,
         amount=amount,
         event_id=event_id,
-        payload={"status": outcome.value} if payload is None else payload,
+        payload={"status": STATUS_FOR[outcome]} if payload is None else payload,
     )
 
 
