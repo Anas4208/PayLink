@@ -2,5 +2,6 @@ fastapi
 uvicorn
 pytest
 httpx
+pytest-cov
 psycopg[binary]
 ruff==0.17.6

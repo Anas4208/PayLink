@@ -4,3 +4,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Coverage output from pytest --cov, written by the test run.
+.coverage
+htmlcov/
