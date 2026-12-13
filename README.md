@@ -39,6 +39,10 @@ To change the schema, add `db/migrations/0002_short_name.sql` (next number, `NNN
 
 If a database volume predates the runner (it was created with `psql -f db/migrations/0001_money_core.sql`), the first `up` stops with `relation "customers" already exists`, because nothing recorded that 0001 had run. Run `docker compose down -v` once and bring the stack up again: the volume is disposable development data.
 
+### Reference data
+
+The billers, their services and the fee rule for each service are `db/seeds`, applied by `python -m scripts.seed`. The `migrate` service runs it straight after the migrations, so a fresh clone is seeded too. It is not optional: `0002_fee_rule_effective_from.sql` stops while an active service has no fee rule, and a payment for a service with no rule is refused rather than charged a fee nobody chose. A seed file is idempotent (every insert is `ON CONFLICT DO NOTHING` or guarded by `NOT EXISTS`), so re-running it changes nothing and never overwrites a fee an admin edited.
+
 The app reads one variable, `DATABASE_URL`, in `src/core/db.py`, and Compose sets it on both services. Everything else the app needs is in `.env.example`: copy it to `.env` (git-ignored) and fill it in, at least `PAYLINK_TOPUPNET_CALLBACK_SECRET`, or the callback route refuses every callback with a 401.
 
 ## Run locally without Docker
@@ -47,6 +51,7 @@ The app reads one variable, `DATABASE_URL`, in `src/core/db.py`, and Compose set
 pip install -r requirements.txt
 export DATABASE_URL=postgresql://paylink:paylink@localhost:5432/paylink
 python -m scripts.migrate up
+python -m scripts.seed
 python -m uvicorn src.app:app --reload
 ```
 
@@ -65,6 +70,7 @@ python -m pytest
 ruff check --select E4,E7,E9,F,I .
 python -m compileall src scripts
 python -m scripts.migrate up
+python -m scripts.seed
 python -m pytest --cov=src --cov=scripts --cov-fail-under=70
 docker build -t paylink .
 ```
@@ -73,6 +79,7 @@ docker build -t paylink .
 
 - Requirements: `docs/requirements.md`
 - Database schema: `db/migrations/`, applied by `python -m scripts.migrate up`
+- Reference data: `db/seeds/`, applied by `python -m scripts.seed`
 - Environment template: `.env.example`
 - Design diagrams (Mermaid and PlantUML sources): `docs/design/`
 - AI prompt log: `docs/prompt-log.md`
