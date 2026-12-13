@@ -329,33 +329,31 @@ def _as_moment(value: object) -> datetime | None:
     raise FeeRuleError(f"not a timestamp: {value!r}")
 
 
-def select_fee_rule(
-    rules: Sequence[FeeRule], *, service_id: str, today: date | None = None
-) -> FeeRule:
-    """Which of the fee_rules rows prices a payment for this service today.
-
-    An exact service row beats an all-services row, then the later effective
-    start date wins. Two rows that tie on both are settled by the row written
-    last, then by a fixed order over their contents, so the answer never
-    depends on the order the rows arrive in.
-    """
-    day = today if today is not None else date.today()
-    candidates = [
+def _applicable(
+    rules: Sequence[FeeRule], *, service_id: str, day: date
+) -> list[FeeRule]:
+    """The rows that could price this service on this day."""
+    return [
         rule
         for rule in rules
         if rule.service_id in (None, service_id)
         and (rule.effective_from is None or rule.effective_from <= day)
     ]
-    if not candidates:
-        raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
-    exact = [rule for rule in candidates if rule.service_id == service_id]
-    pool = exact or candidates
+
+
+def _most_specific(rules: Sequence[FeeRule], *, service_id: str) -> list[FeeRule]:
+    """An exact service row beats an all-services row, which is the fallback."""
+    exact = [rule for rule in rules if rule.service_id == service_id]
+    return exact or list(rules)
+
+
+def _newest_start(rules: Sequence[FeeRule]) -> list[FeeRule]:
+    """The rows whose effective start is the latest; no date counts as oldest."""
     latest = max(
-        (rule.effective_from for rule in pool if rule.effective_from is not None),
+        (rule.effective_from for rule in rules if rule.effective_from is not None),
         default=None,
     )
-    winners = [rule for rule in pool if rule.effective_from == latest]
-    return max(winners, key=_tie_break)
+    return [rule for rule in rules if rule.effective_from == latest]
 
 
 def _written_at(rule: FeeRule) -> float:
@@ -382,6 +380,24 @@ def _contents(rule: FeeRule) -> tuple[str, str, str, str, str]:
 def _tie_break(rule: FeeRule) -> tuple[float, tuple[str, str, str, str, str]]:
     """The row written last is the correction; then a fixed order over contents."""
     return (_written_at(rule), _contents(rule))
+
+
+def select_fee_rule(
+    rules: Sequence[FeeRule], *, service_id: str, today: date | None = None
+) -> FeeRule:
+    """Which of the fee_rules rows prices a payment for this service today.
+
+    Four steps, in order: keep the rows that apply, take the most specific ones,
+    take the newest effective start among those, then break any remaining tie on
+    the row written last and, failing that, on a fixed order over its contents.
+    Nothing depends on the order the rows arrive in.
+    """
+    day = today if today is not None else date.today()
+    candidates = _applicable(rules, service_id=service_id, day=day)
+    if not candidates:
+        raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
+    pool = _most_specific(candidates, service_id=service_id)
+    return max(_newest_start(pool), key=_tie_break)
 
 
 def fee_for_service(
