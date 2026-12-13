@@ -9,6 +9,10 @@ lives in), ``apply_biller_outcome`` and ``record_callback`` (the async biller
 callback). The rest still raise NotImplementedError: their signatures and the
 rules in their docstrings are what the API layer, the biller adapters and the
 tests are being written against.
+
+What a service costs is not decided here: ``src/core/fees.py`` reads the
+fee_rules rows and answers that, so there is one implementation of the fee
+kinds and the promotion window rather than one per caller.
 """
 
 from __future__ import annotations
@@ -346,7 +350,7 @@ def _fee_rules(conn: psycopg.Connection, service_id: UUID) -> list[FeeRule]:
 
 
 def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
-    """Read the service and its fee rule, compute the fee, insert the payment in
+    """Read the service, ask the fee engine what it costs, insert the payment in
     INITIATED with its first event.
 
     Same key and same request_hash: return the stored payment with
@@ -354,7 +358,10 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     IdempotencyConflict.
 
     Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
-    IdempotencyConflict.
+    IdempotencyConflict. Also FeeRuleError when no rule covers the service
+    today, which is a configuration fault rather than a bad request: it is not
+    a CoreError, so the API layer answers it as a server error and nobody is
+    charged a fee nobody chose.
     """
     with conn.transaction():
         replay = _fetchone(
