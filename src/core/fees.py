@@ -355,6 +355,11 @@ def _most_specific(rules: Sequence[FeeRule], *, service_id: str) -> list[FeeRule
     return exact or list(rules)
 
 
+def _live_promos(rules: Sequence[FeeRule], day: date) -> list[FeeRule]:
+    """The rows whose promotion covers the day; empty when no promotion runs."""
+    return [rule for rule in rules if rule.promo_covers(day)]
+
+
 def _newest_start(rules: Sequence[FeeRule]) -> list[FeeRule]:
     """The rows whose effective start is the latest; no date counts as oldest."""
     latest = max(
@@ -406,7 +411,7 @@ def select_fee_rule(
     if not candidates:
         raise FeeRuleError(f"no fee rule covers service {service_id!r} on {day}")
     pool = _most_specific(candidates, service_id=service_id)
-    live = [rule for rule in pool if rule.promo_covers(day)]
+    live = _live_promos(pool, day)
     if live:
         pool = live
     return max(_newest_start(pool), key=_tie_break)
