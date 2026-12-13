@@ -1,1 +1,6 @@
 __pycache__/
+
+# Local environment files hold real secrets; .env.example is the template.
+.env
+.env.*
+!.env.example
