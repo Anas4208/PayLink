@@ -15,19 +15,15 @@ Every expectation here comes from the spec, not from an implementation:
                                       FixedFee, PercentageFee, TieredFee and
                                       PromotionFee implementations
 
-Two review decisions from Anas on 13 Dec are pinned in the selection section:
-a promotion must have an end date, and when several rules match, an exact
-service row beats an all-services row before the later start date is compared.
-When two rows tie on both, the engine takes the one written last, then a fixed
-order over their contents, so the same input always produces the same fee.
-That last step is the team's to confirm, not settled here.
+The selection section pins the precedence Anas settled on 13 Dec and revised at
+his second review: a promotion must have an end date, a promotion that covers
+the day wins first, then the later effective_from, then the lower fee, with an
+anomaly logged when that last comparison is what decides. fee_rules.service_id
+is NOT NULL, so a row prices one service and there is no all-services row.
 
 The engine is pure: a fee_rules row and an amount in, money out. It reads no
 database, calls no biller, and the date it judges a promotion against is passed
 in rather than read from the clock.
-
-This file is written before the engine exists. Every test in it fails until
-src/core/fees.py lands.
 """
 
 from __future__ import annotations

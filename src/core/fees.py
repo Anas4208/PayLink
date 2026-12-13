@@ -11,11 +11,12 @@ effective_from from 0002): kind says which shape params has, promo_start /
 promo_end make the fee 0 inside those dates, and effective_from is the day the
 row starts applying. Each shape is one FeeStrategy from
 docs/design/class-diagram.mmd. When a service has several rows,
-select_fee_rule picks the one that prices a payment: Anas's review on 13 Dec
-settled that a promotion must have an end date, that an exact service row beats
-an all-services row, and that the later effective start wins among equally
-specific rows. That a promotion covering the day beats a standing row, and the
-tie-break after the start date, are this module's proposals, not agreed rules.
+select_fee_rule picks the one that prices a payment. Anas's review on 13 Dec,
+revised at his second review, settled the order: a promotion must have an end
+date, a promotion that covers the day wins first, then the later effective_from,
+then the lower fee, and the engine logs an anomaly whenever that last comparison
+is what decides. fee_rules.service_id is NOT NULL, so a row prices one service
+and there is no all-services row to fall back to.
 
 The module is pure. It reads no database, calls no biller, and the date it
 judges a promotion against is passed in. Commission is credited only when a

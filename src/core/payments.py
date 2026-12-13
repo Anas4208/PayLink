@@ -21,7 +21,7 @@ import logging
 import secrets
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from uuid import UUID
 
 import psycopg
@@ -44,7 +44,7 @@ from src.core.errors import (
     ReferenceExhausted,
     ValidationError,
 )
-from src.core.fees import FeeRule, fee_for_service
+from src.core.fees import FeeRule, commission_for, fee_for_service
 from src.core.types import (
     CallbackResult,
     CreateResult,
@@ -66,8 +66,6 @@ from src.notifications import (
 
 logger = logging.getLogger(__name__)
 
-CENT = Decimal("0.01")
-COMMISSION_RATE = Decimal("0.40")  # 40% of the fee, to the agent that sold it
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
 
@@ -470,7 +468,7 @@ def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult)
     )
     _ledger_entry(conn, platform_wallet, payment.id, "FEE_INCOME", "AVAILABLE", payment.fee, "fee income")
     if payment.agent_id is not None:
-        commission = (payment.fee * COMMISSION_RATE).quantize(CENT, rounding=ROUND_HALF_UP)
+        commission = commission_for(payment.fee)
         _ledger_entry(
             conn,
             _wallet_id(conn, "AGENT", payment.agent_id),
