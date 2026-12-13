@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # Same image, database and credentials as docker-compose.yml, so a test that
+    # passes here runs the same way locally.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: paylink
+          POSTGRES_USER: paylink
+          POSTGRES_PASSWORD: paylink
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U paylink -d paylink"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      POSTGRES_DB: paylink
+      POSTGRES_USER: paylink
+      POSTGRES_PASSWORD: paylink
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+      # The database the tests use. Without it every test in conftest.py skips
+      # with a reason, which is how this job used to report 27 tests "passing".
+      PAYLINK_TEST_DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - run: pip install -r requirements.txt
+
+      - name: Lint
+        run: ruff check --select E4,E7,E9,F,I .
+
+      - name: Build
+        run: python -m compileall src scripts
+
+      - name: Wait for Postgres
+        run: |
+          if command -v pg_isready >/dev/null 2>&1; then
+            for attempt in $(seq 1 30); do
+              if pg_isready -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB"; then
+                echo "Postgres is ready (attempt $attempt)"
+                exit 0
+              fi
+              sleep 2
+            done
+          else
+            for attempt in $(seq 1 30); do
+              if python -c "import socket, sys; socket.create_connection(('$POSTGRES_HOST', $POSTGRES_PORT), timeout=2); sys.exit(0)" 2>/dev/null; then
+                echo "Postgres port is open (attempt $attempt, pg_isready not installed)"
+                exit 0
+              fi
+              sleep 2
+            done
+          fi
+          echo "Postgres did not become ready within 60s" >&2
+          exit 1
+
+      - name: Check the database the app will use
+        run: |
+          python - <<'PY'
+          import os
+          import socket
+          from urllib.parse import urlsplit
+
+          url = os.environ["DATABASE_URL"]
+          parts = urlsplit(url)
+          assert parts.scheme in ("postgres", "postgresql"), parts.scheme
+          assert parts.hostname == os.environ["POSTGRES_HOST"], parts.hostname
+          assert parts.port == int(os.environ["POSTGRES_PORT"]), parts.port
+          assert parts.path.strip("/") == os.environ["POSTGRES_DB"], parts.path
+          assert parts.username == os.environ["POSTGRES_USER"], parts.username
+          with socket.create_connection((parts.hostname, parts.port), timeout=5):
+              pass
+          print("DATABASE_URL is set and Postgres accepts connections")
+          PY
+
+      - name: Apply migrations
+        run: |
+          python -m scripts.migrate up
+          python -m scripts.migrate status
+
+      - name: Test
+        run: >-
+          python -m pytest
+          --cov=src --cov=scripts
+          --cov-report=term-missing
+          --cov-fail-under=70
+          --junitxml=/tmp/pytest.xml
+
+      # The database tests skip themselves when PAYLINK_TEST_DATABASE_URL is
+      # unset or the schema is missing. That must fail the job, not turn it
+      # green with 27 skips.
+      - name: Fail if any test was skipped
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/pytest.xml").getroot()
+          cases = list(root.iter("testcase"))
+          skipped = [case.get("name") for case in cases if case.find("skipped") is not None]
+          assert not skipped, (
+              f"{len(skipped)} of {len(cases)} tests were skipped; the database tests "
+              f"must run against the Postgres service: {skipped}"
+          )
+          print(f"{len(cases)} tests ran, none skipped")
+          PY
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Docker image
+        run: docker build -t paylink .
