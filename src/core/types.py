@@ -54,9 +54,6 @@ class Payment:  # one row of payments, no joins
     error_message: str | None
     created_at: datetime
     updated_at: datetime
-    # the re-query clock: when to ask the biller again, and how many times we have
-    next_check_at: datetime | None = None
-    check_attempts: int = 0
 
 
 @dataclass(frozen=True)
