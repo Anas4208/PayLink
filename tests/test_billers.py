@@ -147,7 +147,7 @@ def test_one_payment_queues_one_callback_even_if_pay_is_repeated():
 
 def test_registry_builds_every_registered_biller():
     billers = build_all()
-    assert set(billers) == {"ELECTROCO", "AQUACO", "TOPUPNET"}
+    assert set(billers) == {"ELECTROCO", "AQUACO", "TOPUPNET", "NETCO"}
     assert isinstance(build_biller("electroco"), ElectroCoBiller)
     with pytest.raises(KeyError):
-        build_biller("NETCO")
+        build_biller("NOCO")

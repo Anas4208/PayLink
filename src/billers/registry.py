@@ -9,12 +9,14 @@ from __future__ import annotations
 from src.billers.aquaco import AquaCoBiller
 from src.billers.electroco import ElectroCoBiller
 from src.billers.interface import BillerInterface
+from src.billers.netco import NetCoBiller
 from src.billers.topupnet import TopUpNetBiller
 
 BILLER_CLASSES: dict[str, type[BillerInterface]] = {
     ElectroCoBiller.code: ElectroCoBiller,
     AquaCoBiller.code: AquaCoBiller,
     TopUpNetBiller.code: TopUpNetBiller,
+    NetCoBiller.code: NetCoBiller,
 }
 
 
