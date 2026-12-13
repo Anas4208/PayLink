@@ -6,13 +6,16 @@ to 200 EGP and 4 EGP above for internet, and 0 inside a promotion. US-19 makes
 the agent commission 40% of the fee. Ambiguity 10 fixes the money: EGP, two
 decimals, round half up.
 
-A rule is one fee_rules row (db/migrations/0001_money_core.sql): kind says
-which shape params has, and promo_start / promo_end make the fee 0 inside those
-dates. Each shape is one FeeStrategy from docs/design/class-diagram.mmd. When a
-service has several rows, select_fee_rule picks the one that prices a payment,
-following the two decisions from Anas's review on 13 Dec: a promotion must have
-an end date, an exact service row beats an all-services row, and the later
-effective start date wins among equally specific rows.
+A rule is one fee_rules row (db/migrations/0001_money_core.sql, plus
+effective_from from 0002): kind says which shape params has, promo_start /
+promo_end make the fee 0 inside those dates, and effective_from is the day the
+row starts applying. Each shape is one FeeStrategy from
+docs/design/class-diagram.mmd. When a service has several rows,
+select_fee_rule picks the one that prices a payment: Anas's review on 13 Dec
+settled that a promotion must have an end date, that an exact service row beats
+an all-services row, and that the later effective start wins among equally
+specific rows. That a promotion covering the day beats a standing row, and the
+tie-break after the start date, are this module's proposals, not agreed rules.
 
 The module is pure. It reads no database, calls no biller, and the date it
 judges a promotion against is passed in. Commission is credited only when a

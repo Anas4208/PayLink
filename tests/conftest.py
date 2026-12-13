@@ -1,7 +1,7 @@
 """Fixtures for the tests that need a real Postgres.
 
 These tests run only against the database named in PAYLINK_TEST_DATABASE_URL,
-and only when db/migrations/0001_money_core.sql has already been applied to it.
+and only when every migration in db/migrations/ has already been applied to it.
 They never create a table or patch a schema of their own: the migration layout
 and the DATABASE_URL wiring are still open (docs/design/money-core-schema-proposal.md,
 open points 1 and 6), so a missing database skips with the reason instead.
