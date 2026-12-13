@@ -51,7 +51,13 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import Message, Notifier, default_notifier, payment_processing
+from src.notifications import (
+    Message,
+    Notifier,
+    default_notifier,
+    payment_completed,
+    payment_processing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -893,16 +899,22 @@ def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:
     return row["phone"]
 
 
-def _processing_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
+def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
     """What this payment needs the customer to hear, or nothing.
+
+    Two states are worth a message: COMPLETED gets the receipt (section 2.2 step
+    8) and UNKNOWN is told it is being processed (section 2.7 case 2). Anything
+    else, including a rejection, is silent for now.
 
     Built inside the payment's transaction, because it needs the customer's
     phone, and sent outside it, because a provider must never hold a transaction
     open.
     """
-    if payment.state is not PaymentState.UNKNOWN:
-        return None
-    return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
+    if payment.state is PaymentState.COMPLETED:
+        return payment_completed(payment, to=_customer_phone(conn, payment.customer_id))
+    if payment.state is PaymentState.UNKNOWN:
+        return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
+    return None
 
 
 def pay_bill(
@@ -927,10 +939,12 @@ def pay_bill(
     Insufficient funds, a blocked account or a failed check end in
     reject_payment.
 
-    A payment that ends UNKNOWN also tells the customer it is being processed
-    (section 2.7 case 2). That message goes out after the payment is committed
-    and never inside its transaction: a message that cannot be sent must not be
-    able to change a payment.
+    A payment that ends COMPLETED or UNKNOWN also tells the customer: the receipt
+    for a completed payment (section 2.2 step 8), and "being processed" for one
+    whose outcome is not known yet (section 2.7 case 2). That message is handed to
+    the notifier after the payment is committed and never inside its transaction,
+    and notify() only queues it: a message that cannot be sent must not be able to
+    fail, roll back or delay a payment (section 2.7 case 5).
     """
     created = create_payment(conn, cmd)
     payment = created.payment
@@ -967,7 +981,7 @@ def pay_bill(
             # A callback arrived while the biller call was in flight and already
             # decided this payment.
             payment = get_payment(conn, payment_id=payment.id)
-        notice = _processing_notice(conn, payment)
+        notice = _customer_notice(conn, payment)
 
     if notice is not None:
         (notifier or default_notifier()).notify(notice)

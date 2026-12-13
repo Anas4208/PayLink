@@ -38,10 +38,11 @@ from src.billers.models import PaymentResult
 from src.core import payments, polling
 from src.core.types import NewPayment, PaymentState
 from src.notifications import (
-    Message,
-    NotificationError,
+    ChannelKind,
+    DeliveryStatus,
     Notifier,
-    RecordingChannel,
+    RetryPolicy,
+    SmsProvider,
     Template,
 )
 
@@ -75,13 +76,6 @@ class UnreachableBiller(ElectroCoBiller):
 
     def pay(self, request, *, deadline_seconds: float = DEFAULT_DEADLINE_SECONDS):
         raise BillerUnavailable("connection refused")
-
-
-class FailingChannel(RecordingChannel):
-    """An SMS provider that is down. Case 5 owns what to do about it."""
-
-    def send(self, message: Message) -> None:
-        raise NotificationError("the SMS provider is down")
 
 
 class RecordingBiller(ElectroCoBiller):
@@ -118,13 +112,18 @@ def answer(outcome: BillerOutcome, reference: str = REFERENCE) -> PaymentResult:
 
 
 @pytest.fixture()
-def channel() -> RecordingChannel:
-    return RecordingChannel()
+def channel() -> SmsProvider:
+    return SmsProvider()
 
 
 @pytest.fixture()
 def notifier(channel) -> Notifier:
-    return Notifier(channel)
+    # One attempt and no waiting: this file is about the deadline, not the retry.
+    return Notifier(
+        {ChannelKind.SMS: channel},
+        policy=RetryPolicy(attempts=1, base_delay_seconds=0.0),
+        sleep=lambda _seconds: None,
+    )
 
 
 def release_rows(conn) -> int:
@@ -158,6 +157,7 @@ def test_the_customer_is_told_the_payment_is_being_processed(conn, seeded, notif
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
     )
 
+    assert notifier.wait_until_idle()
     assert len(channel.sent) == 1
     message = channel.sent[0]
     assert message.template is Template.PAYMENT_PROCESSING
@@ -222,13 +222,14 @@ def test_an_unreachable_biller_is_unknown_and_the_customer_is_told(conn, seeded,
     assert payment.state is PaymentState.UNKNOWN
     assert payment_row(conn, payment.id)["error_code"] == "BILLER_UNAVAILABLE"
     assert ledger(seeded.customer_wallet, "HELD") == TOTAL
+    assert notifier.wait_until_idle()
     assert len(channel.sent) == 1
 
 
 def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger, channel):
     """A dead SMS provider must never turn a payment into something else."""
     fund_wallet(conn, seeded.customer_wallet, TOTAL)
-    notifier = Notifier(FailingChannel())
+    notifier = Notifier({ChannelKind.SMS: SmsProvider(failures=99)})
 
     payment = payments.pay_bill(
         conn, new_payment(seeded, deadline_seconds=SHORT_DEADLINE), slow_electroco(), notifier=notifier
@@ -237,8 +238,10 @@ def test_a_failed_notification_does_not_change_the_payment(conn, seeded, ledger,
     assert payment.state is PaymentState.UNKNOWN
     assert payment_state(conn, payment.id) == PaymentState.UNKNOWN.value
     assert ledger(seeded.customer_wallet, "HELD") == TOTAL
-    assert len(notifier.attempts) == 1
-    assert len(notifier.failures) == 1
+    assert notifier.wait_until_idle()
+    delivery = notifier.deliveries[0]
+    assert delivery.status is DeliveryStatus.UNDELIVERED
+    assert delivery.attempts == 4  # the first send plus three retries, then undelivered
 
 
 # --- and Unknown is never refunded on its own ------------------------------

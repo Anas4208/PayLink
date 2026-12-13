@@ -1,23 +1,49 @@
 """Notifications: what the customer is told, and through which channel.
 
-The brief's Notifications module: SMS, email and push with retry and templates
-(section 3.1). This is the first slice of it, the part hard case 2 needs: one
-template, one channel interface, and the rule that a failed message never
-changes a payment. Retry and the undelivered state come with case 5.
+The brief's Notifications module (section 3.1): SMS, email and push messages,
+templates, and a bounded retry with backoff that marks a message undelivered when
+every attempt fails (section 2.6).
+
+Public interface: ``Notifier.notify(message)`` to send, ``wait_until_idle()`` and
+``deliveries`` to see what happened, and the template functions to build a
+message. Every provider is a fake, so nothing here needs a credential.
 """
 
-from src.notifications.channels import Channel, LoggingChannel, RecordingChannel
-from src.notifications.models import Message, NotificationError, Template
-from src.notifications.service import Notifier, default_notifier, payment_processing
+from src.notifications.channels import Channel, LoggingChannel
+from src.notifications.models import (
+    ChannelKind,
+    Delivery,
+    DeliveryStatus,
+    Message,
+    NotificationError,
+    Template,
+)
+from src.notifications.providers import (
+    EmailProvider,
+    FakeProvider,
+    PushProvider,
+    SmsProvider,
+)
+from src.notifications.retry import RetryPolicy
+from src.notifications.service import Notifier, default_notifier
+from src.notifications.templates import payment_completed, payment_processing
 
 __all__ = [
     "Channel",
+    "ChannelKind",
+    "Delivery",
+    "DeliveryStatus",
+    "EmailProvider",
+    "FakeProvider",
     "LoggingChannel",
     "Message",
     "NotificationError",
     "Notifier",
-    "RecordingChannel",
+    "PushProvider",
+    "RetryPolicy",
+    "SmsProvider",
     "Template",
     "default_notifier",
+    "payment_completed",
     "payment_processing",
 ]
