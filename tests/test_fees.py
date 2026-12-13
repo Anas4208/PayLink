@@ -44,7 +44,6 @@ from src.core.fees import (
     FeeRuleError,
     FixedFee,
     PercentageFee,
-    PromotionFee,
     TieredFee,
     commission_for,
     fee_for_service,
@@ -255,10 +254,14 @@ def test_a_promotion_with_only_an_end_date_runs_up_to_it():
     )
 
 
-def test_a_rule_with_promo_dates_builds_a_promotion_strategy():
+def test_one_rule_prices_zero_inside_its_promo_and_its_fee_outside():
     promo = promoted(ELECTRICITY, PROMO_START, PROMO_END)
-    assert isinstance(promo.strategy(today=date(2026, 12, 15)), PromotionFee)
-    assert isinstance(ELECTRICITY.strategy(today=date(2026, 12, 15)), FixedFee)
+    assert promo.strategy(today=date(2026, 12, 15)).calculate(money("350.00")) == money(
+        "0.00"
+    )
+    assert promo.strategy(today=date(2026, 11, 30)).calculate(money("350.00")) == money(
+        "2.50"
+    )
 
 
 def test_the_promotion_fee_is_zero_money_not_a_bare_zero():
@@ -367,9 +370,11 @@ def test_a_strategy_only_needs_the_amount():
 
 # --- Which rule applies when several match ----------------------------------
 # Anas, 13 Dec: an exact service row beats an all-services row, and the later
-# effective start date wins among equally specific rows. The tie-break after
-# that is still undecided, so two rows that are equally specific and start on
-# the same day are refused instead of one being picked silently.
+# effective start date wins among equally specific rows. Two more steps settle
+# what is left: a row whose promotion covers the day wins before the start date
+# is compared, so a standing row written later cannot take back a live promo,
+# and after that the row written last wins, then a fixed order over contents.
+# That last part is the engine's proposal, not a rule the team has agreed.
 
 ELECTROCO_SERVICE = "svc-electroco-electricity"
 
@@ -443,9 +448,8 @@ def test_a_row_with_no_start_date_is_the_oldest_candidate():
 
 
 def test_the_row_written_last_wins_a_tie():
-    # Anas's decision stops at the start date. The engine extends it: when two
-    # rows start the same day, the one written last is the correction. This is
-    # the team's to confirm, not settled.
+    # The engine's own proposal, not an agreed team rule: when two rows start the
+    # same day, the one written later is taken as the correction.
     first = table_rule(
         "2.50",
         service_id=ELECTROCO_SERVICE,
@@ -464,6 +468,84 @@ def test_the_row_written_last_wins_a_tie():
     assert select_fee_rule(
         [second, first], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
     ).params["fee"] == "3.00"
+
+
+def test_the_effective_start_decides_before_the_row_creation_time():
+    # The precedence key is effective_from, not created_at: a row that starts
+    # earlier still loses even when it was written afterwards.
+    starts_earlier_written_later = table_rule(
+        "2.50",
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 11, 1),
+        created_at=datetime(2026, 12, 5, 9, 0),
+    )
+    starts_later_written_earlier = table_rule(
+        "3.00",
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 12, 1),
+        created_at=datetime(2026, 12, 1, 9, 0),
+    )
+    chosen = select_fee_rule(
+        [starts_earlier_written_later, starts_later_written_earlier],
+        service_id=ELECTROCO_SERVICE,
+        today=date(2026, 12, 13),
+    )
+    assert chosen is starts_later_written_earlier
+
+
+def test_an_active_promo_wins_over_a_standing_row_written_later():
+    # A promotion that covers the day is a deliberate zero for that service, so
+    # it is checked before the start date. A standing row written afterwards
+    # must not put the fee back.
+    promo = FeeRule(
+        kind="FIXED",
+        params={"fee": "2.50"},
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 1, 1),
+        created_at=datetime(2026, 1, 1, 9, 0),
+        promo_start=date(2026, 12, 1),
+        promo_end=date(2026, 12, 31),
+    )
+    standing = table_rule(
+        "3.00",
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 12, 10),
+        created_at=datetime(2026, 12, 10, 9, 0),
+    )
+    chosen = select_fee_rule(
+        [promo, standing], service_id=ELECTROCO_SERVICE, today=date(2026, 12, 13)
+    )
+    assert chosen is promo
+    assert fee_for_service(
+        [promo, standing],
+        service_id=ELECTROCO_SERVICE,
+        amount=money("350.00"),
+        today=date(2026, 12, 13),
+    ) == money("0.00")
+
+
+def test_a_promo_that_does_not_cover_the_day_does_not_win():
+    promo = FeeRule(
+        kind="FIXED",
+        params={"fee": "2.50"},
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 1, 1),
+        created_at=datetime(2026, 1, 1, 9, 0),
+        promo_start=date(2026, 12, 1),
+        promo_end=date(2026, 12, 31),
+    )
+    standing = table_rule(
+        "3.00",
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 12, 10),
+        created_at=datetime(2026, 12, 10, 9, 0),
+    )
+    assert fee_for_service(
+        [promo, standing],
+        service_id=ELECTROCO_SERVICE,
+        amount=money("350.00"),
+        today=date(2027, 1, 5),
+    ) == money("3.00")
 
 
 def test_two_rows_written_at_the_same_moment_still_give_one_answer():
@@ -589,12 +671,20 @@ def test_the_lookup_prices_on_the_day_it_is_given():
     ) == money("4.00")
 
 
-def test_the_lookup_is_the_two_steps_it_is_built_on():
-    rules = [table_rule("9.00", effective_from=date(2026, 1, 1)), TOPUP]
-    chosen = select_fee_rule(rules, service_id=ELECTROCO_SERVICE, today=DAY)
+def test_the_lookup_charges_the_exact_rule_rate_not_the_all_services_one():
+    # The all-services row starts later, so it would win on the start date alone.
+    # The exact service row wins instead: 1.5% of 100.00 with a 1.00 floor is
+    # 1.50, where the all-services row would charge 9.00.
+    exact = FeeRule(
+        kind="PERCENTAGE_MIN",
+        params={"rate": "0.015", "min": "1.00"},
+        service_id=ELECTROCO_SERVICE,
+        effective_from=date(2026, 1, 1),
+    )
+    everywhere = table_rule("9.00", effective_from=date(2026, 12, 1))
     assert fee_for_service(
-        rules, service_id=ELECTROCO_SERVICE, amount=money("100.00"), today=DAY
-    ) == quote_fee(money("100.00"), chosen, today=DAY).fee
+        [everywhere, exact], service_id=ELECTROCO_SERVICE, amount=money("100.00"), today=DAY
+    ) == money("1.50")
 
 
 def test_the_lookup_returns_exact_money():
