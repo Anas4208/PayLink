@@ -9,6 +9,10 @@ lives in), ``apply_biller_outcome`` and ``record_callback`` (the async biller
 callback). The rest still raise NotImplementedError: their signatures and the
 rules in their docstrings are what the API layer, the biller adapters and the
 tests are being written against.
+
+What a service costs is not decided here: ``src/core/fees.py`` reads the
+fee_rules rows and answers that, so there is one implementation of the fee
+kinds and the promotion window rather than one per caller.
 """
 
 from __future__ import annotations
@@ -16,8 +20,8 @@ from __future__ import annotations
 import logging
 import secrets
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from uuid import UUID
 
 import psycopg
@@ -40,6 +44,7 @@ from src.core.errors import (
     ReferenceExhausted,
     ValidationError,
 )
+from src.core.fees import FeeRule, commission_for, fee_for_service
 from src.core.types import (
     CallbackResult,
     CreateResult,
@@ -61,8 +66,6 @@ from src.notifications import (
 
 logger = logging.getLogger(__name__)
 
-CENT = Decimal("0.01")
-COMMISSION_RATE = Decimal("0.40")  # 40% of the fee, to the agent that sold it
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
 
@@ -324,57 +327,28 @@ def _require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal
         )
 
 
-def _fee_for(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> Decimal:
-    """The service's fee for this amount. No rule means no fee."""
-    rule = _fetchone(
-        conn,
-        """
-        SELECT kind, params, promo_start, promo_end
-          FROM fee_rules
-         WHERE service_id = %s
-         ORDER BY created_at DESC
-         LIMIT 1
-        """,
-        (service_id,),
-    )
-    if rule is None:
-        return Decimal("0.00")
-    if _in_promo(rule, date.today()):
-        return Decimal("0.00")
+def _fee_rules(conn: psycopg.Connection, service_id: UUID) -> list[FeeRule]:
+    """This service's fee rules, in the shape the engine reads.
 
-    kind, params = rule["kind"], rule["params"]
-    if kind == "FIXED":
-        fee = Decimal(str(params["fee"]))
-    elif kind == "PERCENTAGE_MIN":
-        fee = max(amount * Decimal(str(params["rate"])), Decimal(str(params["min"])))
-    elif kind == "TIERED":
-        fee = Decimal(str(_tier_fee(params["tiers"], amount)))
-    else:  # the CHECK on fee_rules.kind should make this impossible
-        raise ValidationError(f"unknown fee rule {kind}")
-    return fee.quantize(CENT, rounding=ROUND_HALF_UP)
-
-
-def _in_promo(rule: dict, today: date) -> bool:
-    start, end = rule["promo_start"], rule["promo_end"]
-    if start is None and end is None:
-        return False
-    if start is not None and today < start:
-        return False
-    if end is not None and today > end:
-        return False
-    return True
-
-
-def _tier_fee(tiers: list[dict], amount: Decimal) -> Decimal:
-    for tier in tiers:
-        up_to = tier["up_to"]
-        if up_to is None or amount <= Decimal(str(up_to)):
-            return tier["fee"]
-    return tiers[-1]["fee"]
+    Which of them applies is the engine's decision, not this query's: no
+    ORDER BY here, because the answer does not depend on the order rows arrive
+    in.
+    """
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            """
+            SELECT kind, params, promo_start, promo_end, effective_from,
+                   service_id, created_at
+              FROM fee_rules
+             WHERE service_id = %s
+            """,
+            (service_id,),
+        )
+        return [FeeRule.from_row(row) for row in cursor.fetchall()]
 
 
 def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
-    """Read the service and its fee rule, compute the fee, insert the payment in
+    """Read the service, ask the fee engine what it costs, insert the payment in
     INITIATED with its first event.
 
     Same key and same request_hash: return the stored payment with
@@ -382,7 +356,10 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     IdempotencyConflict.
 
     Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
-    IdempotencyConflict.
+    IdempotencyConflict. Also FeeRuleError when no rule covers the service
+    today, which is a configuration fault rather than a bad request: it is not
+    a CoreError, so the API layer answers it as a server error and nobody is
+    charged a fee nobody chose.
     """
     with conn.transaction():
         replay = _fetchone(
@@ -401,7 +378,11 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
         _require_customer(conn, cmd.customer_id)
         _require_service(conn, cmd.service_id, cmd.amount)
 
-        fee = _fee_for(conn, cmd.service_id, cmd.amount)
+        fee = fee_for_service(
+            _fee_rules(conn, cmd.service_id),
+            service_id=str(cmd.service_id),
+            amount=cmd.amount,
+        )
         payment_id = _insert_payment(conn, cmd, fee, cmd.amount + fee)
         _transition(
             conn,
@@ -487,7 +468,7 @@ def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult)
     )
     _ledger_entry(conn, platform_wallet, payment.id, "FEE_INCOME", "AVAILABLE", payment.fee, "fee income")
     if payment.agent_id is not None:
-        commission = (payment.fee * COMMISSION_RATE).quantize(CENT, rounding=ROUND_HALF_UP)
+        commission = commission_for(payment.fee)
         _ledger_entry(
             conn,
             _wallet_id(conn, "AGENT", payment.agent_id),

@@ -22,11 +22,12 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # One-shot: applies db/migrations, then exits 0. Re-running it is a no-op.
+  # One-shot: applies db/migrations, then db/seeds, then exits 0. Re-running it
+  # is a no-op: migrations are applied once, and every seed insert is guarded.
   migrate:
     build: .
     image: paylink
-    command: ["python", "-m", "scripts.migrate", "up"]
+    command: ["sh", "-c", "python -m scripts.migrate up && python -m scripts.seed"]
 
     environment:
       DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink

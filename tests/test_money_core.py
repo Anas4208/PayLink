@@ -18,7 +18,8 @@ import psycopg
 import pytest
 from conftest import (
     AMOUNT,
-    FEE,
+    ELECTROCO_FEE,
+    ELECTROCO_TOTAL,
     REFERENCE,
     TOTAL,
     add_ledger_entry,
@@ -315,7 +316,7 @@ def test_only_a_completed_payment_can_be_refunded(conn, make_payment):
 
 
 def test_the_same_payment_submitted_twice_charges_once(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     biller = CountingElectroCo()
     cmd = new_payment(seeded)
 
@@ -331,12 +332,12 @@ def test_the_same_payment_submitted_twice_charges_once(conn, seeded, ledger):
     # The top-up was consumed by the hold, and the hold by the charge.
     assert ledger(seeded.customer_wallet, "AVAILABLE") == Decimal("0.00")
     assert ledger(seeded.customer_wallet, "HELD") == Decimal("0.00")
-    assert ledger(seeded.platform_wallet, "AVAILABLE") == FEE
-    assert ledger(seeded.agent_wallet, "AVAILABLE") == Decimal("1.50")
+    assert ledger(seeded.platform_wallet, "AVAILABLE") == ELECTROCO_FEE
+    assert ledger(seeded.agent_wallet, "AVAILABLE") == Decimal("1.00")
 
 
 def test_pay_bill_sends_the_payment_reference_to_the_biller(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     biller = CountingElectroCo()
 
     payment = payments.pay_bill(conn, new_payment(seeded), biller)
@@ -346,7 +347,7 @@ def test_pay_bill_sends_the_payment_reference_to_the_biller(conn, seeded, ledger
 
 
 def test_pay_bill_rejects_a_payment_it_cannot_fund(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL - Decimal("0.01"))
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL - Decimal("0.01"))
     biller = CountingElectroCo()
 
     payment = payments.pay_bill(conn, new_payment(seeded), biller)
@@ -361,7 +362,7 @@ def test_pay_bill_rejects_a_payment_it_cannot_fund(conn, seeded, ledger):
 
 
 def test_two_payments_with_funds_for_one(conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     biller = CountingElectroCo()
 
     first = payments.pay_bill(conn, new_payment(seeded, idempotency_key="key-a"), biller)
@@ -382,7 +383,7 @@ def test_two_payments_with_funds_for_one(conn, seeded, ledger):
 
 
 def test_two_payments_racing_for_one_balance(db_url, conn, seeded, ledger):
-    fund_wallet(conn, seeded.customer_wallet, TOTAL)
+    fund_wallet(conn, seeded.customer_wallet, ELECTROCO_TOTAL)
     barrier = threading.Barrier(2)
     outcomes: dict[str, object] = {}
     failures: list[BaseException] = []

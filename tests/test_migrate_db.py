@@ -7,11 +7,14 @@ writes the tables in public.
 
 from __future__ import annotations
 
+from datetime import date
 from io import StringIO
+from pathlib import Path
 from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from scripts.migrate import MigrationError, discover, run_up
 from src.core import db
@@ -95,3 +98,134 @@ def test_a_failing_file_leaves_neither_its_table_nor_its_row(scratch, tmp_path):
         assert "scratch_broken" not in tables(conn, scratch)
         row = conn.execute("SELECT count(*) FROM schema_migrations").fetchone()
     assert row[0] == 0
+
+
+def copy_migrations(tmp_path) -> None:
+    """The repo's own migrations in a directory of their own, for a partial run."""
+    source = Path(__file__).resolve().parents[1] / "db" / "migrations"
+    for path in sorted(source.glob("*.sql")):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+
+
+def a_service(conn) -> str:
+    """One biller and one service, so a fee_rules row has its foreign keys."""
+    biller = conn.execute(
+        "INSERT INTO billers (code, name, protocol) VALUES ('MIGTEST', 'Mig', 'REST_ASYNC') "
+        "RETURNING id"
+    ).fetchone()[0]
+    return conn.execute(
+        "INSERT INTO biller_services (biller_id, name) VALUES (%s, 'S') RETURNING id",
+        (biller,),
+    ).fetchone()[0]
+
+
+def test_effective_from_is_filled_in_for_rows_that_do_not_name_one(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        # Asked of PostgreSQL, not of Python: the default is the database's
+        # CURRENT_DATE, and the two clocks need not agree.
+        today = conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params) VALUES (%s, 'FIXED', %s) "
+            "RETURNING effective_from = CURRENT_DATE",
+            (service, Jsonb({"fee": "2.50"})),
+        ).fetchone()[0]
+
+    assert today is True
+
+
+def test_an_existing_rule_keeps_the_day_it_was_written(scratch, tmp_path):
+    # The runner checks the applied history against the files it is given, so the
+    # two steps get a directory of their own: 0001, then a row that predates
+    # effective_from, then 0002 on top.
+    source = Path(__file__).resolve().parents[1] / "db" / "migrations"
+    for name in ("0001_money_core.sql", "0002_fee_rule_effective_from.sql"):
+        (tmp_path / name).write_bytes((source / name).read_bytes())
+
+    first = [m for m in discover(tmp_path) if m.version == "0001"]
+    apply(first, StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params, created_at) "
+            "VALUES (%s, 'FIXED', %s, '2026-01-05T10:00:00+00:00')",
+            (service, Jsonb({"fee": "2.50"})),
+        )
+
+    apply(discover(tmp_path), StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        backfilled = conn.execute(
+            "SELECT effective_from FROM fee_rules WHERE service_id = %s", (service,)
+        ).fetchone()[0]
+
+    assert backfilled == date(2026, 1, 5)
+
+
+def test_a_promotion_without_an_end_is_refused_by_the_database(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "INSERT INTO fee_rules (service_id, kind, params, promo_start) "
+                "VALUES (%s, 'FIXED', %s, CURRENT_DATE)",
+                (service, Jsonb({"fee": "2.50"})),
+            )
+
+
+def test_the_migration_stops_when_an_active_service_has_no_fee_rule(scratch, tmp_path):
+    # 0001, a service nobody gave a rule, then 0002: the migration must stop and
+    # name the service rather than leave a service that refuses every payment.
+    copy_migrations(tmp_path)
+    apply([m for m in discover(tmp_path) if m.version == "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        a_service(conn)
+
+    with pytest.raises(psycopg.Error, match="no fee rule"):
+        apply(discover(tmp_path), StringIO())
+
+    with psycopg.connect(db.database_url()) as conn:
+        applied = conn.execute(
+            "SELECT count(*) FROM schema_migrations WHERE version = '0002'"
+        ).fetchone()[0]
+    assert applied == 0
+
+
+def test_the_migration_stops_when_a_promotion_has_no_end(scratch, tmp_path):
+    copy_migrations(tmp_path)
+    apply([m for m in discover(tmp_path) if m.version == "0001"], StringIO())
+
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        service = a_service(conn)
+        conn.execute(
+            "INSERT INTO fee_rules (service_id, kind, params, promo_start) "
+            "VALUES (%s, 'FIXED', %s, CURRENT_DATE)",
+            (service, Jsonb({"fee": "2.50"})),
+        )
+
+    with pytest.raises(psycopg.Error, match="promo_end"):
+        apply(discover(tmp_path), StringIO())
+
+
+def test_fee_rules_keeps_only_the_index_the_lookup_needs(scratch):
+    apply(discover(), StringIO())
+
+    with psycopg.connect(db.database_url()) as conn:
+        names = [
+            row[0]
+            for row in conn.execute(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND tablename = 'fee_rules' "
+                "ORDER BY indexname"
+            ).fetchall()
+        ]
+
+    # The composite on (service_id, effective_from) answers every lookup the
+    # engine makes, because service_id is its leading column, so the single
+    # column index 0001 added has nothing left to do.
+    assert names == ["fee_rules_pkey", "fee_rules_service_start_idx"]
