@@ -28,8 +28,14 @@ from src.api.schemas import (
     RefundOut,
 )
 from src.billers.interface import DEFAULT_DEADLINE_SECONDS
+from src.billers.lookup import biller_for_service
 from src.billers.registry import build_biller
-from src.core.payments import create_payment, get_payment_history, refund_payment
+from src.core.payments import (
+    create_payment,
+    get_payment_history,
+    pay_bill,
+    refund_payment,
+)
 from src.core.polling import biller_code
 from src.core.types import NewPayment
 
@@ -94,6 +100,26 @@ def create(
         response.status_code = 200
     return CreatedPaymentOut(
         payment=PaymentOut.model_validate(result.payment), replayed=result.replayed
+    )
+
+
+@router.post("/pay", response_model=PaymentOut)
+def pay(
+    payload: CreatePaymentIn,
+    idempotency_key: Annotated[
+        str, Header(alias=IDEMPOTENCY_HEADER, min_length=1, max_length=200)
+    ],
+    conn: psycopg.Connection = Connection,
+) -> PaymentOut:
+    """Pay a bill end to end: create, hold, send, call the biller, settle (US-10).
+
+    The biller is the one the service belongs to, resolved from the database, so
+    a request cannot choose an adapter. A key that was already used returns the
+    stored payment and never calls the biller twice.
+    """
+    biller = biller_for_service(conn, payload.service_id)
+    return PaymentOut.model_validate(
+        pay_bill(conn, command(payload, idempotency_key), biller)
     )
 
 

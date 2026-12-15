@@ -1594,6 +1594,61 @@
         ]
       }
     },
+    "/payments/pay": {
+      "post": {
+        "description": "Pay a bill end to end: create, hold, send, call the biller, settle (US-10).\n\nThe biller is the one the service belongs to, resolved from the database, so\na request cannot choose an adapter. A key that was already used returns the\nstored payment and never calls the biller twice.",
+        "operationId": "pay_payments_pay_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pay",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
     "/payments/{reference}": {
       "get": {
         "description": "One payment, by the reference the customer quotes.",

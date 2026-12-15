@@ -31,6 +31,7 @@ from src.billers.interface import BillerTimeout, BillerUnavailable
 from src.core.db import DatabaseNotConfigured
 from src.core.errors import (
     AccountBlocked,
+    BillerNotConfigured,
     CoreError,
     IdempotencyConflict,
     InsufficientFunds,
@@ -56,6 +57,7 @@ CORE_ERRORS: dict[type[CoreError], tuple[int, str]] = {
     InvalidTransition: (409, "invalid_transition"),
     LimitExceeded: (409, "limit_exceeded"),
     ReferenceExhausted: (503, "reference_exhausted"),
+    BillerNotConfigured: (500, "biller_not_configured"),
 }
 
 
