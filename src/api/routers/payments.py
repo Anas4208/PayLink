@@ -18,6 +18,7 @@ from fastapi import APIRouter, Header, Response
 
 from src.api.deps import Connection
 from src.api.lookup import payment_at
+from src.api.routing import biller_for_service
 from src.api.schemas import (
     BillerStatusOut,
     CreatedPaymentOut,
@@ -30,7 +31,6 @@ from src.api.schemas import (
     RefundOut,
 )
 from src.billers.interface import DEFAULT_DEADLINE_SECONDS
-from src.billers.lookup import biller_for_service
 from src.billers.registry import build_biller
 from src.core.fees import quote_fee, select_fee_rule
 from src.core.payments import (

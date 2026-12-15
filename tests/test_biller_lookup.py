@@ -11,9 +11,9 @@ from __future__ import annotations
 import pytest
 from conftest import Seeded
 
+from src.api.routing import biller_for_service
 from src.billers.aquaco import AquaCoBiller
 from src.billers.electroco import ElectroCoBiller
-from src.billers.lookup import biller_for_service
 from src.billers.topupnet import TopUpNetBiller
 from src.core.errors import BillerNotConfigured, NotFoundError, ValidationError
 

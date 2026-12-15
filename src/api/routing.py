@@ -5,8 +5,12 @@ could send an AquaCo service through the ElectroCo adapter, and the money would
 reach the wrong system with the right ledger rows around it, so the mapping is
 read from biller_services and billers and nowhere else.
 
-Kept out of registry.py on purpose: that module is pure and holds the code to
-class table, and this one needs a database connection.
+It lives in src/api and not in src/billers or src/core on purpose. Hard case 8
+keeps the two apart in both directions, and tests/test_hard_case_8_new_biller.py
+enforces it: an adapter module never imports the money core, and the money core
+never imports an adapter or the registry. Joining them is a composition decision,
+and the HTTP layer is where this app composes: the same reason scripts/poll.py
+builds the adapters it hands to poll_due.
 """
 
 from __future__ import annotations
