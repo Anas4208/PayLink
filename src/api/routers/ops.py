@@ -7,8 +7,8 @@ payment that never got sent, give a stuck hold back, or record an answer that
 arrived by telephone instead of by callback.
 
 They are grouped under /ops/payments on purpose. They are not customer
-endpoints: nothing here checks who is calling, because the service layer has no
-identity to check (docs/api-gaps.md, gap 1).
+endpoints: nothing here checks who is calling, because the API has no
+authentication scheme yet (docs/api-gaps.md, gap 1).
 """
 
 from __future__ import annotations

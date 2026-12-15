@@ -1,186 +1,162 @@
-# The REST API layer: what it is, and what the service layer does not expose
+# The REST API layer: what it is, and what the service layer still does not expose
 
 `src/api/` is the HTTP layer over the money core. Every route is a thin call into
 an existing service function: no route contains SQL, and no route decides what a
-payment costs, when money moves or which state a payment may move to. The
-schema is committed at `docs/openapi.json` and regenerated with
+payment costs, when money moves or which state a payment may move to. The schema
+is committed at `docs/openapi.json` and regenerated with
 `python -m scripts.openapi`.
 
-This file is the part of the job that could not be done without changing
-`src/core` or reaching around it. It is written down rather than worked around,
-because a route that writes its own SQL would be a second, unreviewed copy of the
-rules the money core exists to own.
+The first pass of this branch built only what the service layer could already
+serve and wrote the rest down. Anas then decided the missing service functions
+should be written here too, so this file records both: what was closed, and what
+is still missing and why.
 
-## 1. The 20 endpoints, and the service function each one calls
+## 1. The 27 endpoints, and the service function each one calls
 
 | # | Method and path | Service function |
 |---|---|---|
 | 1 | `GET /health` | none (liveness only) |
 | 2 | `POST /billers/topupnet/callback` | `payments.record_callback` (already there) |
-| 3 | `POST /payments` | `payments.create_payment` |
-| 4 | `GET /payments/{reference}` | `payments.get_payment` |
-| 5 | `GET /payments/{reference}/events` | `payments.get_payment_history` |
-| 6 | `POST /payments/{reference}/refund` | `payments.refund_payment` |
-| 7 | `GET /payments/{reference}/biller-status` | `payments.get_payment`, `polling.biller_code`, `BillerInterface.check_status` |
-| 8 | `POST /ops/payments/{reference}/hold` | `payments.hold_funds` |
-| 9 | `POST /ops/payments/{reference}/send` | `payments.mark_sent` |
-| 10 | `POST /ops/payments/{reference}/reject` | `payments.reject_payment` |
-| 11 | `POST /ops/payments/{reference}/release` | `payments.release_hold` |
-| 12 | `POST /ops/payments/{reference}/outcome` | `payments.apply_biller_outcome` |
-| 13 | `GET /wallets/{wallet_id}` | `payments.get_wallet_balance` |
-| 14 | `GET /billers` | `billers.registry.BILLER_CLASSES` |
-| 15 | `POST /billers/{code}/inquiry` | `billers.registry.build_biller`, `BillerInterface.inquiry` |
-| 16 | `GET /fees/commission` | `fees.commission_for` |
-| 17 | `GET /reconciliation/due` | `polling.due_payments` |
-| 18 | `POST /reconciliation/poll` | `polling.poll_due` |
-| 19 | `POST /reconciliation/payments/{reference}` | `polling.poll_payment` |
-| 20 | `GET /notifications/deliveries` | `notifications.service.default_notifier().deliveries` |
+| 3 | `POST /customers` | `accounts.register` |
+| 4 | `POST /sessions` | `accounts.authenticate` |
+| 5 | `POST /customers/{customer_id}/level` | `accounts.set_level` |
+| 6 | `POST /payments/quote` | `payments.require_service`, `payments.fee_rules_for_service`, `fees.select_fee_rule`, `fees.quote_fee` |
+| 7 | `POST /payments` | `payments.create_payment` |
+| 8 | `POST /payments/pay` | `api.routing.biller_for_service`, `payments.pay_bill` |
+| 9 | `GET /payments/{reference}` | `payments.get_payment` |
+| 10 | `GET /payments/{reference}/events` | `payments.get_payment_history` |
+| 11 | `POST /payments/{reference}/refund` | `payments.refund_payment` |
+| 12 | `GET /payments/{reference}/biller-status` | `payments.get_payment`, `polling.biller_code`, `BillerInterface.check_status` |
+| 13 | `POST /ops/payments/{reference}/hold` | `payments.hold_funds` |
+| 14 | `POST /ops/payments/{reference}/send` | `payments.mark_sent` |
+| 15 | `POST /ops/payments/{reference}/reject` | `payments.reject_payment` |
+| 16 | `POST /ops/payments/{reference}/release` | `payments.release_hold` |
+| 17 | `POST /ops/payments/{reference}/outcome` | `payments.apply_biller_outcome` |
+| 18 | `GET /wallets/{wallet_id}` | `payments.get_wallet_balance` |
+| 19 | `GET /wallets/{wallet_id}/ledger` | `payments.ledger_history` |
+| 20 | `POST /wallets/{wallet_id}/topups` | `payments.top_up_card` or `payments.agent_cash_top_up` |
+| 21 | `GET /billers` | `catalogue.billers_with_services` plus `billers.registry.BILLER_CLASSES` |
+| 22 | `POST /billers/{code}/inquiry` | `billers.registry.build_biller`, `BillerInterface.inquiry` |
+| 23 | `GET /fees/commission` | `fees.commission_for` |
+| 24 | `GET /reconciliation/due` | `polling.due_payments` |
+| 25 | `POST /reconciliation/poll` | `polling.poll_due` |
+| 26 | `POST /reconciliation/payments/{reference}` | `polling.poll_payment` |
+| 27 | `GET /notifications/deliveries` | `notifications.service.default_notifier().deliveries` |
 
-## 2. The gaps
+## 2. What this branch closed
 
-Each one names the endpoint the brief wants, why it cannot be built from the
-service layer, and the function that would unblock it. Every proposal is an
-addition to `src/core` (or a new module beside it), which is why none of them is
-here.
+- **Registration and verification level (US-01, US-02).** `src/core/accounts.py`:
+  `register` writes the customer and its wallet in one transaction at the basic
+  level, `authenticate` checks a scrypt hash with a salt per account, `set_level`
+  writes the level the payment path reads.
+- **Top-up by card and by agent cash, and wallet history (US-04, US-05, US-03).**
+  `payments.top_up_card`, `payments.agent_cash_top_up` and
+  `payments.ledger_history`, plus `payments.customer_for_wallet` so no route has to
+  translate a wallet into an owner itself.
+- **The end-to-end pay path (US-10).** `src/api/routing.py` resolves a service to
+  its adapter, and `POST /payments/pay` runs `pay_bill`. The lookup lives in the
+  API layer because hard case 8 forbids the money core and the adapters from
+  importing each other, and joining them is a composition decision.
+- **A fee quote before paying (US-09).** `payments.fee_rules_for_service` and
+  `payments.require_service` are public now, so a quote runs the same three steps
+  a payment runs.
+- **The catalogue with services (US-08).** `src/catalogue.py` reads `billers`,
+  `biller_services` and `required_fields`, drops disabled billers and disabled
+  services, and marks a biller with no adapter as unpayable.
 
-### Gap 1: no identity, so no registration and no verification level
+## 3. Gaps that remain
 
-US-01 (register) and US-02 (upgrade to Verified) have no service function.
-`customers.password_hash` and `customers.level` exist in the schema, but nothing
-in `src/core` creates a customer, hashes a password, checks one, or changes a
-level. There is also no session, token or API key anywhere in the app.
+### Gap 1: identity exists, authentication does not
 
-The consequence is bigger than two missing endpoints: every route that takes a
-`customer_id`, an `agent_id`, an `approved_by` or a `wallet_id` trusts the
-caller, because there is nothing to authenticate against. That is why the
-state machine's steps sit under `/ops/payments` with a docstring saying so, and
-why `POST /payments/{reference}/refund` can be told who approved a refund.
+`POST /sessions` checks a password and answers with a customer id and a null
+token. There is no session, token or API key anywhere in the app, so every route
+still trusts its caller: `customer_id`, `agent_id`, `wallet_id` and the
+`approved_by` on a refund all come from the request body. That is why the state
+machine's steps sit under `/ops/payments`, and why a refund can be told who
+approved it.
 
-Needed: `accounts.register(conn, phone, password)`, `accounts.authenticate(conn,
-phone, password)`, `accounts.set_level(conn, customer_id, level)`, plus a
-credential an auth dependency can check.
+Needed: a token scheme (an opaque session row, or a signed token), an auth
+dependency that resolves it to a customer, and role checks for the `/ops` and
+admin routes. Until then the API is a trusted-network surface.
 
-### Gap 2: no top-up, and no wallet history
+### Gap 2: no biller or service management (US-07)
 
-US-04 (card top-up), US-05 (agent cash top-up) and the history half of US-03
-have no service function. Nothing in `src/core` writes a `TOPUP_CARD` or
-`AGENT_CASH_*` ledger entry, and nothing lists a wallet's ledger rows. The test
-suite does the first with raw SQL in `tests/conftest.py`, which is exactly the
-reaching around this layer must not do.
+The catalogue reads billers and services; nothing creates, edits or disables one.
+US-07 asks an admin to add a biller with its services and input fields without a
+redeploy.
 
-Needed: `payments.top_up_card(conn, wallet_id, amount, ...)`,
-`payments.agent_cash_top_up(conn, agent_id, customer_id, amount)` and
-`payments.ledger_history(conn, wallet_id, limit)`.
+Needed: `catalogue.create_biller`, `catalogue.update_biller`,
+`catalogue.create_service`, `catalogue.set_service_active`.
 
-### Gap 3: no way to reach the end-to-end pay path
+### Gap 3: no admin fee-rule management (US-24)
 
-`payments.pay_bill(conn, cmd, biller, notifier=None)` is the whole path the brief
-describes in US-10: create, hold, send, call the biller, apply the answer. It
-needs the biller adapter before it runs.
+The engine has the checks a write needs (`FeeRule.strategy` refuses a promotion
+with no end date, `select_fee_rule` logs an anomaly when two rules start the same
+day), but nothing writes a rule.
 
-The only service function that maps a payment to its biller is
-`polling.biller_code(conn, payment)`, and it takes a `Payment` that does not
-exist until `create_payment` has already run. Taking the biller code from the
-client instead would let a request name ElectroCo for an AquaCo service, which is
-a money correctness hole, so `POST /payments/pay` is left out rather than
-guessed at. `POST /payments` creates, and the `/ops/payments` steps drive the
-rest.
+Needed: `fees.create_rule` and `fees.update_rule`.
 
-Needed: `billers.biller_for_service(conn, service_id) -> BillerInterface`, or
-`payments.pay_bill_for_service(conn, cmd, notifier=None)` that resolves the
-adapter itself.
+### Gap 4: no payment search or list (US-22)
 
-### Gap 4: no fee quote, because the fee rules have no public reader
-
-US-09 wants the amount, the fee and the total before the customer pays.
-`fees.fee_for_service(rules, service_id=..., amount=...)` is pure and needs the
-service's rules, and the only thing that reads `fee_rules` rows is
-`payments._fee_rules`, which is private. A quote endpoint would have to run that
-query itself.
-
-Needed: `payments.fee_rules_for_service(conn, service_id) -> list[FeeRule]`, or
-`fees.quote_for_service(conn, service_id, amount)`.
-
-### Gap 5: the catalogue knows adapters, not services
-
-US-08 wants each biller with its services, their required input fields and their
-min and max amounts. Those live in `billers`, `biller_services` and
-`required_fields`, and no service function reads them. `GET /billers` therefore
-lists the adapters the app can talk to (code and name) and says nothing about
-services, so a client cannot learn that a meter number is what ElectroCo needs.
-
-Needed: `catalogue.billers_with_services(conn)`.
-
-### Gap 6: no admin fee-rule management
-
-US-24 (change fees and limits without redeploying) has no create or update
-function, and `admin_users` has no service layer at all. The engine already has
-the checks a write needs (`FeeRule.strategy` refuses a promotion with no end
-date, `select_fee_rule` logs an anomaly when two rules start the same day), but
-nothing writes a rule.
-
-Needed: `fees.create_rule(conn, service_id, kind, params, promo_start, promo_end,
-effective_from)` and `fees.update_rule(conn, rule_id, ...)`.
-
-### Gap 7: no payment search or list
-
-US-22 asks support to find a payment and see its history. History is there
-(`GET /payments/{reference}/events`), and so is one payment by reference, but
-there is no way to list a customer's payments, a day's payments, or the payments
-in one state. The `payments_customer_created_idx` and `payments_service_created_idx`
-indexes exist for exactly those queries and nothing uses them.
+One payment by reference and its history are there. Listing a customer's payments,
+a day's payments, or the payments in one state is not, though
+`payments_customer_created_idx` and `payments_service_created_idx` exist for
+exactly those queries.
 
 Needed: `payments.search(conn, customer_id=None, state=None, since=None, until=None, limit=...)`.
 
-### Gap 8: reconciliation is the re-query pass, not the settlement file
+### Gap 5: reconciliation is the re-query pass, not the settlement file (US-29)
 
-US-29 wants a nightly report of the differences against the biller's settlement
-file (in the file but not Completed, Completed but not in the file, amount
-mismatch). There is no settlement reader and no comparison function, and no
-`settlement` module anywhere in `src`. What `/reconciliation` exposes is the
-1/5/15 minute re-query pass, which is the other half of the same story.
+There is no settlement reader and no comparison function, and no `settlement`
+module anywhere in `src`. `/reconciliation` exposes the 1/5/15 minute re-query
+pass, which is the other half of the same story.
 
-Needed: a `settlement` module that reads the file and returns the three
-difference lists.
+Needed: a `settlement` module that reads the file and returns the three difference
+lists (in the file but not Completed, Completed but not in the file, amount
+mismatch).
 
-### Gap 9: notifications are not persisted
+### Gap 6: notifications are not persisted
 
-`Notifier` keeps its `Delivery` records in a list on the instance, in one
-process. `GET /notifications/deliveries` therefore shows what this worker sent,
-and a second worker's messages are invisible to it. There is no table for a
-delivery.
+`Notifier` keeps its `Delivery` records in a list on the instance, in one process,
+so `GET /notifications/deliveries` shows what this worker sent and nothing else.
+There is no table for a delivery.
 
 Needed: a deliveries table and `notifications.record(conn, ...)` /
 `notifications.recent(conn, limit=...)`.
 
-### Gap 10: no limits and no velocity rule
+### Gap 7: no limits and no velocity rule (US-20, US-21)
 
-US-20 (5,000 EGP a day for Basic, 30,000 for Verified) and US-21 (more than five
-payments in 60 s blocks the account for ten minutes) have no implementation.
 `errors.LimitExceeded` exists and `create_payment`'s docstring says it raises it,
-but nothing raises it, and the schema has no limit or velocity columns. The API
-maps the error to 409 already, for the day the core grows one.
+but nothing raises it, and the schema has no limit or velocity columns. The daily
+limit depends on the verification level that this branch now stores, so the two
+belong together.
 
-### Gap 11: no audit log for anything but payment state changes
+Needed: a limit check inside `create_payment` (5,000 EGP a day for Basic, 30,000
+for Verified, read from `customers.level`) and a velocity rule (more than five
+payments in 60 s blocks for ten minutes, which needs a column or a query over
+`payments`).
 
-US-25 wants every money movement and every admin action recorded.
-`payment_events` records the first kind. Nothing records who called an admin or
-ops route, which follows from gap 1: there is no "who" to record.
+### Gap 8: no audit log for admin actions (US-25)
 
-### Gap 12: a quirk in the core's first event, rendered as it is
+`payment_events` records payment state changes. Nothing records who changed a
+customer's level, approved a refund or ran a reconciliation pass; `set_level`
+writes a log line and its docstring says so. This follows from gap 1: there is no
+"who" to record until callers are authenticated.
 
-`create_payment` writes the first `payment_events` row with `from_state` set to
-the state the row was inserted in, so a new payment's history reads
-`INITIATED -> INITIATED`. `db/migrations/0001_money_core.sql` says `from_state`
-is null on the first event. The API renders what the core wrote and the test says
-so; changing it would mean changing `src/core`, which this branch does not do.
+### Gap 9: a quirk in the core's first event, rendered as it is
 
-## 3. Decisions worth knowing before reviewing
+`create_payment` writes the first `payment_events` row with `from_state` set to the
+state the row was inserted in, so a new payment's history reads
+`INITIATED -> INITIATED`, while `db/migrations/0001_money_core.sql` says
+`from_state` is null on the first event. Left alone: the migration is frozen, and
+changing it now would rewrite event rows that already exist.
+
+## 4. Decisions worth knowing before reviewing
 
 - **Money is a decimal string on the wire.** A JSON number arrives in Python as a
   float, and a float has already lost the value, so `schemas.Money` refuses a
-  float with a 400 and requires `"250.00"`. Responses render two decimals, so
-  `0` and `0.00` never both appear.
+  float with a 400 and requires `"250.00"`. Responses render two decimals, so `0`
+  and `0.00` never both appear, and the OpenAPI schema says string.
 - **A bad request is 400, not 422.** FastAPI answers a model validation failure
   with 422 by default. One status family per kind of fault is easier for a client
   than two, so `errors.install` maps it to 400 and names the field.
@@ -190,8 +166,11 @@ so; changing it would mean changing `src/core`, which this branch does not do.
 - **The polling routes take an autocommit connection.** `poll_due` refuses
   anything else, because its per-payment transaction would otherwise be a
   savepoint and the pass would never commit.
+- **The service-to-adapter lookup is in the API layer, not the core.** Hard case 8
+  forbids the money core and the adapters from importing each other in either
+  direction, and `tests/test_hard_case_8_new_biller.py` enforces it.
+- **A biller with no adapter is listed, not hidden.** `GET /billers` marks it
+  `adapter: false`, because hiding it would hide a configuration fault.
 - **`/ops/payments` is not a customer surface.** It exposes the state machine's
-  own steps for support tooling. Until gap 1 closes, nothing distinguishes a
-  support caller from a customer, and the docstrings say so.
-- **The callback route is unchanged.** It was already there and already correct;
-  this branch only moved it into the same error contract by leaving it alone.
+  own steps for support tooling, and gap 1 is why nothing stops a customer from
+  calling them.
