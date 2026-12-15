@@ -11,7 +11,10 @@
           "amount": {
             "anyOf": [
               {
-                "decimal_places": 2,
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
                 "type": "string"
               },
               {
@@ -105,7 +108,10 @@
         "description": "What the biller says about one of our references, asked directly.",
         "properties": {
           "amount": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Amount",
             "type": "string"
           },
@@ -177,12 +183,18 @@
         "description": "What an agent earns on one fee (US-19).",
         "properties": {
           "commission": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Commission",
             "type": "string"
           },
           "fee": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Fee",
             "type": "string"
           },
@@ -222,18 +234,12 @@
             "title": "Agent Id"
           },
           "amount": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string"
-              }
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
             ],
-            "decimal_places": 2,
-            "gt": 0,
-            "max_digits": 12,
-            "title": "Amount"
+            "title": "Amount",
+            "type": "string"
           },
           "customer_id": {
             "format": "uuid",
@@ -428,17 +434,11 @@
           "amount": {
             "anyOf": [
               {
-                "anyOf": [
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
-                  }
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
                 ],
-                "decimal_places": 2,
-                "gt": 0,
-                "max_digits": 12
+                "type": "string"
               },
               {
                 "type": "null"
@@ -458,18 +458,12 @@
         "description": "What a biller said about a payment, for a result that arrived off-band.",
         "properties": {
           "amount": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string"
-              }
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
             ],
-            "decimal_places": 2,
-            "gt": 0,
-            "max_digits": 12,
-            "title": "Amount"
+            "title": "Amount",
+            "type": "string"
           },
           "biller_reference": {
             "anyOf": [
@@ -592,7 +586,10 @@
             "title": "Agent Id"
           },
           "amount": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Amount",
             "type": "string"
           },
@@ -649,7 +646,10 @@
             "title": "Error Message"
           },
           "fee": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Fee",
             "type": "string"
           },
@@ -683,7 +683,10 @@
             "$ref": "#/components/schemas/PaymentState"
           },
           "total": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Total",
             "type": "string"
           },
@@ -790,17 +793,11 @@
           "amount": {
             "anyOf": [
               {
-                "anyOf": [
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "string"
-                  }
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
                 ],
-                "decimal_places": 2,
-                "gt": 0,
-                "max_digits": 12
+                "type": "string"
               },
               {
                 "type": "null"
@@ -837,7 +834,10 @@
         "description": "One refunds row.",
         "properties": {
           "amount": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Amount",
             "type": "string"
           },
@@ -1022,7 +1022,10 @@
         "description": "Available, held and total, summed from the ledger.",
         "properties": {
           "available": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Available",
             "type": "string"
           },
@@ -1032,12 +1035,18 @@
             "type": "string"
           },
           "held": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Held",
             "type": "string"
           },
           "total": {
-            "decimal_places": 2,
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
             "title": "Total",
             "type": "string"
           },
@@ -1172,18 +1181,12 @@
             "name": "fee",
             "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "string"
-                }
+              "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+              "examples": [
+                "250.00"
               ],
-              "decimal_places": 2,
-              "description": "The service fee, as a decimal string",
-              "max_digits": 12,
-              "title": "Fee"
+              "title": "Fee",
+              "type": "string"
             }
           }
         ],

@@ -23,6 +23,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    WithJsonSchema,
 )
 
 from src.billers.models import BillerOutcome
@@ -59,6 +60,18 @@ Money = Annotated[
     BeforeValidator(_refuse_float),
     Field(max_digits=12, decimal_places=2),
     PlainSerializer(_render_money, return_type=str, when_used="json"),
+    # pydantic would otherwise describe a Decimal as "number or string", which
+    # would invite the float this type exists to refuse. The schema says string.
+    WithJsonSchema(
+        {
+            "type": "string",
+            "examples": ["250.00"],
+            "description": (
+                "An exact EGP amount with two decimals, as a string. A JSON number "
+                "is refused: a float has already lost the value."
+            ),
+        }
+    ),
 ]
 """An exact EGP amount: Decimal in the code, a two-decimal string on the wire."""
 
