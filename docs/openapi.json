@@ -1,0 +1,2731 @@
+{
+  "components": {
+    "schemas": {
+      "BillOut": {
+        "description": "A bill, or the statement that this service has none (US-09).",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "biller": {
+            "title": "Biller",
+            "type": "string"
+          },
+          "currency": {
+            "default": "EGP",
+            "title": "Currency",
+            "type": "string"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "due_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due Date"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "biller",
+          "account",
+          "amount"
+        ],
+        "title": "BillOut",
+        "type": "object"
+      },
+      "BillerOut": {
+        "description": "One biller, everything it sells, and whether the app can pay it.\n\n``adapter`` is false for a billers row nobody wrote an adapter for: the row is\nreal, it is listed, and a payment to it would fail, so the answer says which.",
+        "properties": {
+          "adapter": {
+            "title": "Adapter",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "protocol": {
+            "title": "Protocol",
+            "type": "string"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceOut"
+            },
+            "title": "Services",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "protocol",
+          "adapter"
+        ],
+        "title": "BillerOut",
+        "type": "object"
+      },
+      "BillerOutcome": {
+        "description": "What the biller said. Not a payment state.",
+        "enum": [
+          "ACCEPTED",
+          "PENDING",
+          "REJECTED",
+          "NOT_FOUND"
+        ],
+        "title": "BillerOutcome",
+        "type": "string"
+      },
+      "BillerStatusOut": {
+        "description": "What the biller says about one of our references, asked directly.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "biller": {
+            "title": "Biller",
+            "type": "string"
+          },
+          "biller_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Biller Reference"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/BillerOutcome"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "biller",
+          "reference",
+          "outcome",
+          "amount"
+        ],
+        "title": "BillerStatusOut",
+        "type": "object"
+      },
+      "ChannelKind": {
+        "description": "The three channels the brief names (section 3.1): SMS, email and push.",
+        "enum": [
+          "sms",
+          "email",
+          "push"
+        ],
+        "title": "ChannelKind",
+        "type": "string"
+      },
+      "CommissionOut": {
+        "description": "What an agent earns on one fee (US-19).",
+        "properties": {
+          "commission": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Commission",
+            "type": "string"
+          },
+          "fee": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Fee",
+            "type": "string"
+          },
+          "rate": {
+            "default": "0.40",
+            "title": "Rate",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fee",
+          "commission"
+        ],
+        "title": "CommissionOut",
+        "type": "object"
+      },
+      "CreatePaymentIn": {
+        "additionalProperties": false,
+        "description": "One payment request. The idempotency key travels in a header, not here.",
+        "properties": {
+          "account": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Account",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "customer_id": {
+            "format": "uuid",
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "deadline_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 60.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Seconds"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "service_id",
+          "account",
+          "amount"
+        ],
+        "title": "CreatePaymentIn",
+        "type": "object"
+      },
+      "CreatedPaymentOut": {
+        "description": "The create result: the payment, and whether the key had been used already.",
+        "properties": {
+          "payment": {
+            "$ref": "#/components/schemas/PaymentOut"
+          },
+          "replayed": {
+            "title": "Replayed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "payment",
+          "replayed"
+        ],
+        "title": "CreatedPaymentOut",
+        "type": "object"
+      },
+      "CustomerOut": {
+        "description": "One customer, without the password hash: it never leaves the core.",
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "boolean"
+          },
+          "blocked_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Until"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/VerificationLevel"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "phone",
+          "level",
+          "blocked",
+          "blocked_until",
+          "created_at"
+        ],
+        "title": "CustomerOut",
+        "type": "object"
+      },
+      "DeliveryOut": {
+        "description": "One message and what happened to it.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/ChannelKind"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryStatus"
+          },
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "channel",
+          "to",
+          "status",
+          "attempts",
+          "last_error",
+          "reference",
+          "body",
+          "at"
+        ],
+        "title": "DeliveryOut",
+        "type": "object"
+      },
+      "DeliveryStatus": {
+        "enum": [
+          "sent",
+          "undelivered"
+        ],
+        "title": "DeliveryStatus",
+        "type": "string"
+      },
+      "DuePaymentOut": {
+        "description": "A payment whose next re-query is due.",
+        "properties": {
+          "check_attempts": {
+            "title": "Check Attempts",
+            "type": "integer"
+          },
+          "next_check_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PaymentState"
+          }
+        },
+        "required": [
+          "reference",
+          "state",
+          "service_id",
+          "next_check_at",
+          "check_attempts"
+        ],
+        "title": "DuePaymentOut",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "InquiryIn": {
+        "additionalProperties": false,
+        "description": "Ask a biller what is owed for one account.",
+        "properties": {
+          "account": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Account",
+            "type": "string"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "title": "InquiryIn",
+        "type": "object"
+      },
+      "LedgerEntryOut": {
+        "description": "One ledger row: a signed amount in one bucket, with the reason for it.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "entry_type": {
+            "title": "Entry Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "payment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "entry_type",
+          "bucket",
+          "amount",
+          "reason",
+          "payment_id",
+          "created_at"
+        ],
+        "title": "LedgerEntryOut",
+        "type": "object"
+      },
+      "LevelIn": {
+        "additionalProperties": false,
+        "description": "A verification level change, with the reason an operator would give.",
+        "properties": {
+          "level": {
+            "enum": [
+              "BASIC",
+              "VERIFIED"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "LevelIn",
+        "type": "object"
+      },
+      "OutcomeIn": {
+        "additionalProperties": false,
+        "description": "What a biller said about a payment, for a result that arrived off-band.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "biller_reference": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Biller Reference"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "outcome": {
+            "enum": [
+              "ACCEPTED",
+              "PENDING",
+              "REJECTED",
+              "NOT_FOUND"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "amount"
+        ],
+        "title": "OutcomeIn",
+        "type": "object"
+      },
+      "PaymentEventOut": {
+        "description": "One state change and why.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "from_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaymentState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "payment_id": {
+            "format": "uuid",
+            "title": "Payment Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "to_state": {
+            "$ref": "#/components/schemas/PaymentState"
+          }
+        },
+        "required": [
+          "id",
+          "payment_id",
+          "from_state",
+          "to_state",
+          "reason",
+          "at"
+        ],
+        "title": "PaymentEventOut",
+        "type": "object"
+      },
+      "PaymentOut": {
+        "description": "One payment row, as the API shows it.",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "biller_reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Biller Reference"
+          },
+          "check_attempts": {
+            "title": "Check Attempts",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "default": "EGP",
+            "title": "Currency",
+            "type": "string"
+          },
+          "customer_id": {
+            "format": "uuid",
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "fee": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Fee",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "next_check_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PaymentState"
+          },
+          "total": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Total",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reference",
+          "state",
+          "customer_id",
+          "agent_id",
+          "service_id",
+          "account",
+          "amount",
+          "fee",
+          "total",
+          "biller_reference",
+          "error_code",
+          "error_message",
+          "next_check_at",
+          "check_attempts",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PaymentOut",
+        "type": "object"
+      },
+      "PaymentState": {
+        "enum": [
+          "INITIATED",
+          "FUNDS_HELD",
+          "SENT_TO_BILLER",
+          "COMPLETED",
+          "FAILED",
+          "UNKNOWN",
+          "REJECTED",
+          "REFUNDED"
+        ],
+        "title": "PaymentState",
+        "type": "string"
+      },
+      "PollIn": {
+        "additionalProperties": false,
+        "description": "How many due payments one pass may touch.",
+        "properties": {
+          "limit": {
+            "default": 100,
+            "maximum": 500.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "PollIn",
+        "type": "object"
+      },
+      "PollSummaryOut": {
+        "description": "What one reconciliation pass did.",
+        "properties": {
+          "checked": {
+            "title": "Checked",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "gave_up": {
+            "title": "Gave Up",
+            "type": "integer"
+          },
+          "report": {
+            "title": "Report",
+            "type": "string"
+          },
+          "still_waiting": {
+            "title": "Still Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checked",
+          "completed",
+          "failed",
+          "still_waiting",
+          "gave_up",
+          "report"
+        ],
+        "title": "PollSummaryOut",
+        "type": "object"
+      },
+      "QuoteIn": {
+        "additionalProperties": false,
+        "description": "What a bill would cost: one service and one amount, nothing else.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "amount"
+        ],
+        "title": "QuoteIn",
+        "type": "object"
+      },
+      "QuoteOut": {
+        "description": "The price before the payment, from the same engine the payment uses.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "currency": {
+            "default": "EGP",
+            "title": "Currency",
+            "type": "string"
+          },
+          "fee": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Fee",
+            "type": "string"
+          },
+          "rule_kind": {
+            "title": "Rule Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "total": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "amount",
+          "fee",
+          "total",
+          "rule_kind"
+        ],
+        "title": "QuoteOut",
+        "type": "object"
+      },
+      "RefundIn": {
+        "additionalProperties": false,
+        "description": "A refund request. ``approved_by`` is what turns a request into a credit.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "RefundIn",
+        "type": "object"
+      },
+      "RefundOut": {
+        "description": "One refunds row.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "payment_id": {
+            "format": "uuid",
+            "title": "Payment Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "requested_at": {
+            "format": "date-time",
+            "title": "Requested At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RefundStatus"
+          }
+        },
+        "required": [
+          "id",
+          "payment_id",
+          "amount",
+          "status",
+          "reason",
+          "approved_by",
+          "requested_at",
+          "decided_at"
+        ],
+        "title": "RefundOut",
+        "type": "object"
+      },
+      "RefundStatus": {
+        "enum": [
+          "REQUESTED",
+          "APPROVED",
+          "REJECTED",
+          "PAID"
+        ],
+        "title": "RefundStatus",
+        "type": "string"
+      },
+      "RegisterIn": {
+        "additionalProperties": false,
+        "description": "A new customer: one phone number and one password, nothing else.",
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 8,
+            "title": "Password",
+            "type": "string"
+          },
+          "phone": {
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "password"
+        ],
+        "title": "RegisterIn",
+        "type": "object"
+      },
+      "RejectIn": {
+        "additionalProperties": false,
+        "description": "Refuse a payment before any money moved: INITIATED -> REJECTED.",
+        "properties": {
+          "error_code": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "RejectIn",
+        "type": "object"
+      },
+      "ReleaseIn": {
+        "additionalProperties": false,
+        "description": "Give a held payment back: SENT_TO_BILLER or UNKNOWN -> FAILED -> REFUNDED.",
+        "properties": {
+          "error_code": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ReleaseIn",
+        "type": "object"
+      },
+      "ServiceOut": {
+        "description": "One service a biller sells: what it is, what it needs, what it accepts.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "min_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Min Amount",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required_fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Required Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "min_amount",
+          "max_amount"
+        ],
+        "title": "ServiceOut",
+        "type": "object"
+      },
+      "SessionOut": {
+        "description": "What a correct password earns, and what it does not.\n\n``token`` is always null: this app has no session scheme yet, so the answer\nsays so instead of handing back a string that means nothing.",
+        "properties": {
+          "customer_id": {
+            "format": "uuid",
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/VerificationLevel"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "token_note": {
+            "default": "no session token: this API has no authentication scheme yet, so a caller must be trusted by the network it comes from (docs/api-gaps.md, gap 1)",
+            "title": "Token Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "level"
+        ],
+        "title": "SessionOut",
+        "type": "object"
+      },
+      "SignInIn": {
+        "additionalProperties": false,
+        "description": "The credentials a sign-in checks.",
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "phone": {
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "password"
+        ],
+        "title": "SignInIn",
+        "type": "object"
+      },
+      "Template": {
+        "description": "The messages this system sends: one value per thing a customer is told.",
+        "enum": [
+          "payment_processing",
+          "payment_completed"
+        ],
+        "title": "Template",
+        "type": "string"
+      },
+      "TopUpIn": {
+        "additionalProperties": false,
+        "description": "A top-up: by card, or in cash at an agent's terminal (US-04, US-05).",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "method": {
+            "default": "CARD",
+            "enum": [
+              "CARD",
+              "AGENT_CASH"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "title": "TopUpIn",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerificationLevel": {
+        "description": "What a customer has proved. Basic pays less a day than Verified (US-02).",
+        "enum": [
+          "BASIC",
+          "VERIFIED"
+        ],
+        "title": "VerificationLevel",
+        "type": "string"
+      },
+      "WalletOut": {
+        "description": "Available, held and total, summed from the ledger.",
+        "properties": {
+          "available": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Available",
+            "type": "string"
+          },
+          "currency": {
+            "default": "EGP",
+            "title": "Currency",
+            "type": "string"
+          },
+          "held": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Held",
+            "type": "string"
+          },
+          "total": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Total",
+            "type": "string"
+          },
+          "wallet_id": {
+            "format": "uuid",
+            "title": "Wallet Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wallet_id",
+          "available",
+          "held",
+          "total"
+        ],
+        "title": "WalletOut",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "PayLink bills and wallets. Money is an exact decimal EGP amount, sent and\nreturned as a two-decimal string, never as a JSON float.\n\nErrors answer with `{\"error\": code, \"detail\": message}`: 400 for a request that\nis wrong, 404 for something that does not exist, 409 for a request that is\nunderstood and refused (insufficient funds, a blocked account, an illegal state\nchange, an idempotency key reused for a different body), 500 for a configuration\nfault such as a fee rule that prices nothing, and 503/504 when a biller cannot be\nreached in time.\n",
+    "title": "PayLink API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/billers": {
+      "get": {
+        "description": "Every active biller with its active services (US-08).",
+        "operationId": "catalogue_billers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BillerOut"
+                  },
+                  "title": "Response Catalogue Billers Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Catalogue",
+        "tags": [
+          "billers"
+        ]
+      }
+    },
+    "/billers/topupnet/callback": {
+      "post": {
+        "description": "Verify, parse, map, record. Nothing else happens here.",
+        "operationId": "topupnet_callback_billers_topupnet_callback_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Topupnet Callback"
+      }
+    },
+    "/billers/{code}/inquiry": {
+      "post": {
+        "description": "Ask one biller what is owed for one account (US-09).\n\n``amount`` is null when the biller has no live inquiry and the customer must\ntype the amount, which is a real answer and not an error.",
+        "operationId": "inquiry_billers__code__inquiry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InquiryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inquiry",
+        "tags": [
+          "billers"
+        ]
+      }
+    },
+    "/customers": {
+      "post": {
+        "description": "Register a customer at the basic level, with an empty wallet (US-01).",
+        "operationId": "create_customer_customers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Customer",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/customers/{customer_id}/level": {
+      "post": {
+        "description": "Upgrade or downgrade a customer's verification level (US-02).",
+        "operationId": "change_level_customers__customer_id__level_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Customer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LevelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Level",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/fees/commission": {
+      "get": {
+        "description": "40% of the fee. The rate and the rounding live in the fee engine.\n\n``fee`` is annotated, not defaulted, so the Money rules (two decimals, no\nfloat) are applied to the query parameter itself and a bad value is a 400\nrather than a failure inside the route.",
+        "operationId": "commission_fees_commission_get",
+        "parameters": [
+          {
+            "description": "The service fee, as a decimal string",
+            "in": "query",
+            "name": "fee",
+            "required": true,
+            "schema": {
+              "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+              "examples": [
+                "250.00"
+              ],
+              "title": "Fee",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommissionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Commission",
+        "tags": [
+          "fees"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "Liveness only: it does not touch the database or a biller.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Health Health Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/notifications/deliveries": {
+      "get": {
+        "description": "The most recent deliveries, oldest first, with undelivered ones included.\n\nAn undelivered message is the interesting one: it means a provider gave up\nafter its retries, which is hard case 5.",
+        "operationId": "deliveries_notifications_deliveries_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryOut"
+                  },
+                  "title": "Response Deliveries Notifications Deliveries Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Deliveries",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/ops/payments/{reference}/hold": {
+      "post": {
+        "description": "INITIATED -> FUNDS_HELD: take the total out of AVAILABLE and into HELD.",
+        "operationId": "hold_ops_payments__reference__hold_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Hold",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/ops/payments/{reference}/outcome": {
+      "post": {
+        "description": "Record what a biller said, through the same mapping a callback uses.\n\nThe outcome is applied by ``apply_biller_outcome``, which is the function the\nTopUpNet callback and the re-query pass both go through, so an answer that\narrives by telephone lands in exactly the state a callback would have put it\nin. The core expects to be inside a transaction here, the way ``pay_bill``\ncalls it.",
+        "operationId": "outcome_ops_payments__reference__outcome_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutcomeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Outcome",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/ops/payments/{reference}/reject": {
+      "post": {
+        "description": "INITIATED -> REJECTED. No money has moved at this point, so none moves now.",
+        "operationId": "reject_ops_payments__reference__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reject",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/ops/payments/{reference}/release": {
+      "post": {
+        "description": "Give a held payment back: HELD out, AVAILABLE in, then FAILED -> REFUNDED.",
+        "operationId": "release_ops_payments__reference__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/ops/payments/{reference}/send": {
+      "post": {
+        "description": "FUNDS_HELD -> SENT_TO_BILLER, and start the 1/5/15 minute re-query clock.",
+        "operationId": "send_ops_payments__reference__send_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send",
+        "tags": [
+          "ops"
+        ]
+      }
+    },
+    "/payments": {
+      "post": {
+        "description": "Create a payment in INITIATED, priced by the fee engine.\n\n201 for a new payment, 200 for a key that was already used with the same\nbody: the stored payment comes back and nothing moves a second time.",
+        "operationId": "create_payments_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedPaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/pay": {
+      "post": {
+        "description": "Pay a bill end to end: create, hold, send, call the biller, settle (US-10).\n\nThe biller is the one the service belongs to, resolved from the database, so\na request cannot choose an adapter. A key that was already used returns the\nstored payment and never calls the biller twice.",
+        "operationId": "pay_payments_pay_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pay",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/quote": {
+      "post": {
+        "description": "What this service would charge for this amount (US-09).\n\nThe same three steps a payment runs: the service check, the rule that prices\nit today, and the fee itself. A quote that a payment would refuse is refused\nhere first, with the same status code.",
+        "operationId": "quote_payments_quote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Quote",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/{reference}": {
+      "get": {
+        "description": "One payment, by the reference the customer quotes.",
+        "operationId": "read_payments__reference__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/{reference}/biller-status": {
+      "get": {
+        "description": "Ask the payment's own biller what it knows about our reference.\n\nA read of the biller, not of our database: this is what support runs when a\npayment is UNKNOWN and the re-queries have run out. It changes nothing.",
+        "operationId": "biller_status_payments__reference__biller_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillerStatusOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Biller Status",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/{reference}/events": {
+      "get": {
+        "description": "Every state change for one payment, oldest first (US-22).",
+        "operationId": "events_payments__reference__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PaymentEventOut"
+                  },
+                  "title": "Response Events Payments  Reference  Events Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Events",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/{reference}/refund": {
+      "post": {
+        "description": "Refund a COMPLETED payment (FR-27).\n\nWith ``approved_by`` the refund is PAID and the customer wallet is credited\nin the same transaction; without it the refund is only REQUESTED and no\nmoney moves until an admin approves it.",
+        "operationId": "refund_payments__reference__refund_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Refund",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/reconciliation/due": {
+      "get": {
+        "description": "The payments whose next re-query is due now, oldest first.",
+        "operationId": "due_reconciliation_due_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DuePaymentOut"
+                  },
+                  "title": "Response Due Reconciliation Due Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Due",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
+    "/reconciliation/payments/{reference}": {
+      "post": {
+        "description": "Re-query one payment, whatever its clock says.",
+        "operationId": "recheck_reconciliation_payments__reference__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recheck",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
+    "/reconciliation/poll": {
+      "post": {
+        "description": "One pass over every due payment, each with its own biller adapter.\n\nThis is the 1/5/15 minute retry (FR-13): a biller that never answered gets\nasked again, and its answer goes through the same mapping a callback uses.",
+        "operationId": "poll_reconciliation_poll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PollSummaryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll",
+        "tags": [
+          "reconciliation"
+        ]
+      }
+    },
+    "/sessions": {
+      "post": {
+        "description": "Check a password and say who it belongs to.\n\nA wrong password and an unknown number answer the same 401, so this route\ncannot be used to find out which phone numbers have accounts.",
+        "operationId": "sign_in_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sign In",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/wallets/{wallet_id}": {
+      "get": {
+        "description": "One wallet's three numbers (US-03). Nothing here is a stored balance.",
+        "operationId": "read_wallets__wallet_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Wallet Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read",
+        "tags": [
+          "wallets"
+        ]
+      }
+    },
+    "/wallets/{wallet_id}/ledger": {
+      "get": {
+        "description": "A wallet's ledger rows, newest first (US-03).",
+        "operationId": "ledger_wallets__wallet_id__ledger_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Wallet Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LedgerEntryOut"
+                  },
+                  "title": "Response Ledger Wallets  Wallet Id  Ledger Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ledger",
+        "tags": [
+          "wallets"
+        ]
+      }
+    },
+    "/wallets/{wallet_id}/topups": {
+      "post": {
+        "description": "Put money in: by card, or in cash from an agent's own wallet (US-04, US-05).\n\nA card top-up writes one row. An agent's cash top-up writes two, the agent's\nout and the customer's in, and needs the agent to have the money: that is why\n``agent_id`` is required for it and refused for a card.",
+        "operationId": "top_up_wallets__wallet_id__topups_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Wallet Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TopUpIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Top Up",
+        "tags": [
+          "wallets"
+        ]
+      }
+    }
+  }
+}

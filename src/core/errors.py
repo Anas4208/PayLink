@@ -31,6 +31,14 @@ class InvalidTransition(CoreError):
     """The event is not allowed from this state."""
 
 
+class DuplicateAccount(CoreError):
+    """That phone number already has an account."""
+
+
+class InvalidCredentials(CoreError):
+    """The phone number and the password do not match an account."""
+
+
 class AccountBlocked(CoreError):
     """Blocked, or blocked_until in the future."""
 
@@ -41,3 +49,11 @@ class LimitExceeded(CoreError):
 
 class ReferenceExhausted(CoreError):
     """Every generated reference was already taken. Never reuse one."""
+
+
+class BillerNotConfigured(CoreError):
+    """A billers row names a code no adapter implements.
+
+    A configuration fault like a missing fee rule: nothing a customer sends can
+    produce one, so it is not their mistake.
+    """

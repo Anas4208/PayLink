@@ -1,0 +1,186 @@
+"""Accounts: registration, sign-in and the verification level.
+
+The schema has held ``customers.password_hash`` and ``customers.level`` since
+0001; this module is the only place that writes either.
+
+A password is never stored as itself. It is hashed with scrypt from the standard
+library (n=16384, r=8, p=1, 32 bytes) and a random 16-byte salt per account, and
+the row keeps the parameters beside the hash, so raising the cost later still
+verifies the passwords stored before it. A plain digest, salted or not, is not a
+password hash: it is fast to compute, and fast is the whole problem.
+
+No session state lives here. ``authenticate`` checks the password and returns the
+customer; what a caller then sends to prove who it is belongs to the HTTP layer,
+which has no token scheme yet (docs/api-gaps.md).
+
+A level change is written to the row and logged. There is no audit table to write
+it to, so an operator reading the log is the record (docs/api-gaps.md, gap 11).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import os
+from uuid import UUID
+
+import psycopg
+from psycopg.rows import dict_row
+
+from src.core.errors import (
+    DuplicateAccount,
+    InvalidCredentials,
+    NotFoundError,
+    ValidationError,
+)
+from src.core.types import Customer, VerificationLevel
+
+logger = logging.getLogger(__name__)
+
+CUSTOMER_COLUMNS = "id, phone, level, blocked, blocked_until, created_at"
+
+# scrypt cost. Memory is roughly 128 * n * r bytes, so 16 MiB per hash here.
+SCRYPT_N = 2**14
+SCRYPT_R = 8
+SCRYPT_P = 1
+KEY_BYTES = 32
+SALT_BYTES = 16
+PASSWORD_SCHEME = "scrypt"
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 256  # scrypt has no limit, but a request body should
+
+
+def customer_from_row(row: dict) -> Customer:
+    return Customer(
+        id=row["id"],
+        phone=row["phone"],
+        level=VerificationLevel(row["level"]),
+        blocked=row["blocked"],
+        blocked_until=row["blocked_until"],
+        created_at=row["created_at"],
+    )
+
+
+def hash_password(password: str) -> str:
+    """scrypt with a fresh salt, parameters included in the stored string."""
+    salt = os.urandom(SALT_BYTES)
+    key = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=SCRYPT_N,
+        r=SCRYPT_R,
+        p=SCRYPT_P,
+        dklen=KEY_BYTES,
+    )
+    return f"{PASSWORD_SCHEME}${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${key.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    """True when this password produces the stored hash. Never raises on a bad row."""
+    try:
+        scheme, n, r, p, salt_hex, key_hex = stored.split("$")
+        if scheme != PASSWORD_SCHEME:
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(key_hex)
+        key = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
+        )
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(key, expected)
+
+
+def _require_password(password: str) -> None:
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValidationError(
+            f"a password needs at least {MIN_PASSWORD_LENGTH} characters"
+        )
+    if len(password) > MAX_PASSWORD_LENGTH:
+        raise ValidationError(
+            f"a password can be at most {MAX_PASSWORD_LENGTH} characters"
+        )
+
+
+def register(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:
+    """One customer at BASIC, with the empty wallet a top-up needs.
+
+    Raises ValidationError for a password outside the range and DuplicateAccount
+    for a phone number that is already registered. A duplicate is caught on the
+    unique index rather than by a prior SELECT, so two registrations racing for
+    one number cannot both win.
+    """
+    _require_password(password)
+    with conn.transaction():
+        try:
+            # A savepoint: a duplicate must not poison the caller's transaction.
+            with conn.transaction():
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    cursor.execute(
+                        "INSERT INTO customers (phone, password_hash, level) "
+                        f"VALUES (%s, %s, %s) RETURNING {CUSTOMER_COLUMNS}",
+                        (phone, hash_password(password), VerificationLevel.BASIC.value),
+                    )
+                    row = cursor.fetchone()
+        except psycopg.errors.UniqueViolation as error:
+            if error.diag.constraint_name != "customers_phone_key":
+                raise
+            raise DuplicateAccount("this phone number is already registered") from error
+        conn.execute(
+            "INSERT INTO wallets (owner_type, owner_id) VALUES ('CUSTOMER', %s)",
+            (row["id"],),
+        )
+    return customer_from_row(row)
+
+
+def authenticate(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:
+    """The customer this phone number and password belong to.
+
+    A wrong password and an unknown number answer the same way, so the API cannot
+    be used to find out which phone numbers have accounts.
+
+    Raises InvalidCredentials. A blocked account still authenticates: being
+    blocked stops payments, not signing in to look at your own balance.
+    """
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            f"SELECT {CUSTOMER_COLUMNS}, password_hash FROM customers WHERE phone = %s",
+            (phone,),
+        )
+        row = cursor.fetchone()
+    if row is None or not verify_password(password, row["password_hash"]):
+        raise InvalidCredentials("phone number or password is wrong")
+    return customer_from_row(row)
+
+
+def set_level(
+    conn: psycopg.Connection,
+    customer_id: UUID,
+    level: VerificationLevel,
+    *,
+    reason: str | None = None,
+) -> Customer:
+    """Raise or lower a customer's verification level.
+
+    Idempotent: setting the level a customer already has returns the row
+    unchanged. Raises NotFoundError for a customer that does not exist.
+    """
+    with conn.transaction():
+        with conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"UPDATE customers SET level = %s WHERE id = %s RETURNING {CUSTOMER_COLUMNS}",
+                (VerificationLevel(level).value, customer_id),
+            )
+            row = cursor.fetchone()
+    if row is None:
+        raise NotFoundError(f"no customer {customer_id}")
+    logger.info(
+        "customer %s is now %s (%s)", customer_id, row["level"], reason or "no reason given"
+    )
+    return customer_from_row(row)
