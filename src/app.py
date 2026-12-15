@@ -14,6 +14,7 @@ from src.api.routers import (
     ops,
     wallets,
     fees,
+    billers,
 )
 
 DESCRIPTION = """\
@@ -41,6 +42,7 @@ app.include_router(payments.router)
 app.include_router(ops.router)
 app.include_router(wallets.router)
 app.include_router(fees.router)
+app.include_router(billers.router)
 
 @app.get("/health", tags=["health"])
 def health() -> dict[str, str]:
