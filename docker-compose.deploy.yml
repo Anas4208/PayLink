@@ -1,0 +1,22 @@
+# The overlay scripts/deploy.sh uses. It replaces the floating `paylink` tag in
+# docker-compose.yml with the commit being deployed, so every deploy is
+# paylink:<sha> and never latest: the image on the machine says which commit is
+# running, and the image the previous deploy built is still there to roll back
+# to, byte for byte, instead of being rebuilt.
+#
+# PAYLINK_SHA has no default on purpose. `:?` stops the deploy with a message
+# rather than letting Compose fall back to a tag nobody can identify. To bring
+# the stack up by hand with this overlay, set it yourself:
+#
+#   PAYLINK_SHA=$(git rev-parse HEAD) docker compose \
+#     -f docker-compose.yml -f docker-compose.deploy.yml up -d --no-build
+#
+# The build context stays in docker-compose.yml; deploy.sh builds the image
+# first and passes --no-build, so Compose never decides what to build.
+
+services:
+  app:
+    image: "paylink:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  migrate:
+    image: "paylink:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
