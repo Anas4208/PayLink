@@ -311,8 +311,15 @@ def _require_customer(conn: psycopg.Connection, customer_id: UUID) -> None:
         raise AccountBlocked("this customer account is blocked")
 
 
-def _require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> None:
-    """The service exists, is on, and the amount is inside its range."""
+def require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> None:
+    """The service exists, is on, and the amount is inside its range.
+
+    Public because a quote has to refuse exactly what a payment would refuse: a
+    price promised for a service that cannot take the payment is worse than no
+    price at all.
+
+    Raises NotFoundError and ValidationError.
+    """
     service = _fetchone(
         conn,
         "SELECT min_amount, max_amount, active FROM biller_services WHERE id = %s",
@@ -328,8 +335,12 @@ def _require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal
         )
 
 
-def _fee_rules(conn: psycopg.Connection, service_id: UUID) -> list[FeeRule]:
+def fee_rules_for_service(conn: psycopg.Connection, service_id: UUID) -> list[FeeRule]:
     """This service's fee rules, in the shape the engine reads.
+
+    The public reader: create_payment and the quote route both price a service
+    through this one query, so a quote cannot read a different set of rows from
+    the one a payment is charged against.
 
     Which of them applies is the engine's decision, not this query's: no
     ORDER BY here, because the answer does not depend on the order rows arrive
@@ -377,10 +388,10 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
             return CreateResult(payment=payment_from_row(replay), replayed=True)
 
         _require_customer(conn, cmd.customer_id)
-        _require_service(conn, cmd.service_id, cmd.amount)
+        require_service(conn, cmd.service_id, cmd.amount)
 
         fee = fee_for_service(
-            _fee_rules(conn, cmd.service_id),
+            fee_rules_for_service(conn, cmd.service_id),
             service_id=str(cmd.service_id),
             amount=cmd.amount,
         )

@@ -182,6 +182,26 @@ class PaymentOut(BaseModel):
     updated_at: datetime
 
 
+class QuoteIn(BaseModel):
+    """What a bill would cost: one service and one amount, nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service_id: UUID
+    amount: PositiveMoney
+
+
+class QuoteOut(BaseModel):
+    """The price before the payment, from the same engine the payment uses."""
+
+    service_id: UUID
+    amount: Money
+    fee: Money
+    total: Money
+    currency: str = CURRENCY
+    rule_kind: str
+
+
 class CreatedPaymentOut(BaseModel):
     """The create result: the payment, and whether the key had been used already."""
 

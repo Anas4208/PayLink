@@ -923,6 +923,83 @@
         "title": "PollSummaryOut",
         "type": "object"
       },
+      "QuoteIn": {
+        "additionalProperties": false,
+        "description": "What a bill would cost: one service and one amount, nothing else.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "amount"
+        ],
+        "title": "QuoteIn",
+        "type": "object"
+      },
+      "QuoteOut": {
+        "description": "The price before the payment, from the same engine the payment uses.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "currency": {
+            "default": "EGP",
+            "title": "Currency",
+            "type": "string"
+          },
+          "fee": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Fee",
+            "type": "string"
+          },
+          "rule_kind": {
+            "title": "Rule Kind",
+            "type": "string"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          },
+          "total": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "amount",
+          "fee",
+          "total",
+          "rule_kind"
+        ],
+        "title": "QuoteOut",
+        "type": "object"
+      },
       "RefundIn": {
         "additionalProperties": false,
         "description": "A refund request. ``approved_by`` is what turns a request into a credit.",
@@ -2019,6 +2096,48 @@
           }
         },
         "summary": "Pay",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/quote": {
+      "post": {
+        "description": "What this service would charge for this amount (US-09).\n\nThe same three steps a payment runs: the service check, the rule that prices\nit today, and the fee itself. A quote that a payment would refuse is refused\nhere first, with the same status code.",
+        "operationId": "quote_payments_quote_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Quote",
         "tags": [
           "payments"
         ]

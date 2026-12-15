@@ -24,17 +24,22 @@ from src.api.schemas import (
     CreatePaymentIn,
     PaymentEventOut,
     PaymentOut,
+    QuoteIn,
+    QuoteOut,
     RefundIn,
     RefundOut,
 )
 from src.billers.interface import DEFAULT_DEADLINE_SECONDS
 from src.billers.lookup import biller_for_service
 from src.billers.registry import build_biller
+from src.core.fees import quote_fee, select_fee_rule
 from src.core.payments import (
     create_payment,
+    fee_rules_for_service,
     get_payment_history,
     pay_bill,
     refund_payment,
+    require_service,
 )
 from src.core.polling import biller_code
 from src.core.types import NewPayment
@@ -100,6 +105,30 @@ def create(
         response.status_code = 200
     return CreatedPaymentOut(
         payment=PaymentOut.model_validate(result.payment), replayed=result.replayed
+    )
+
+
+@router.post("/quote", response_model=QuoteOut)
+def quote(payload: QuoteIn, conn: psycopg.Connection = Connection) -> QuoteOut:
+    """What this service would charge for this amount (US-09).
+
+    The same three steps a payment runs: the service check, the rule that prices
+    it today, and the fee itself. A quote that a payment would refuse is refused
+    here first, with the same status code.
+    """
+    require_service(conn, payload.service_id, payload.amount)
+    rule = select_fee_rule(
+        fee_rules_for_service(conn, payload.service_id),
+        service_id=str(payload.service_id),
+        amount=payload.amount,
+    )
+    quoted = quote_fee(payload.amount, rule)
+    return QuoteOut(
+        service_id=payload.service_id,
+        amount=quoted.amount,
+        fee=quoted.fee,
+        total=quoted.total,
+        rule_kind=rule.kind,
     )
 
 
