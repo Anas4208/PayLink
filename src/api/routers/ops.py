@@ -17,11 +17,11 @@ import psycopg
 from fastapi import APIRouter
 
 from src.api.deps import Connection
+from src.api.lookup import payment_at
 from src.api.schemas import OutcomeIn, PaymentOut, RejectIn, ReleaseIn
 from src.billers.models import BillerOutcome, PaymentResult
 from src.core.payments import (
     apply_biller_outcome,
-    get_payment,
     hold_funds,
     mark_sent,
     reject_payment,
@@ -30,10 +30,6 @@ from src.core.payments import (
 from src.core.polling import biller_code
 
 router = APIRouter(prefix="/ops/payments", tags=["ops"])
-
-
-def payment_at(conn: psycopg.Connection, reference: str):
-    return get_payment(conn, reference=reference)
 
 
 @router.post("/{reference}/hold", response_model=PaymentOut)

@@ -10,13 +10,13 @@ from fastapi import FastAPI
 from src.api import errors
 from src.api.callbacks import router as callbacks_router
 from src.api.routers import (
-    payments,
-    ops,
-    wallets,
-    fees,
     billers,
-    reconciliation,
+    fees,
     notifications,
+    ops,
+    payments,
+    reconciliation,
+    wallets,
 )
 
 DESCRIPTION = """\

@@ -17,6 +17,7 @@ import psycopg
 from fastapi import APIRouter, Header, Response
 
 from src.api.deps import Connection
+from src.api.lookup import payment_at
 from src.api.schemas import (
     BillerStatusOut,
     CreatedPaymentOut,
@@ -28,12 +29,7 @@ from src.api.schemas import (
 )
 from src.billers.interface import DEFAULT_DEADLINE_SECONDS
 from src.billers.registry import build_biller
-from src.core.payments import (
-    create_payment,
-    get_payment,
-    get_payment_history,
-    refund_payment,
-)
+from src.core.payments import create_payment, get_payment_history, refund_payment
 from src.core.polling import biller_code
 from src.core.types import NewPayment
 
@@ -77,11 +73,6 @@ def command(payload: CreatePaymentIn, idempotency_key: str) -> NewPayment:
             else payload.deadline_seconds
         ),
     )
-
-
-def payment_at(conn: psycopg.Connection, reference: str):
-    """One payment by reference, or NotFoundError."""
-    return get_payment(conn, reference=reference)
 
 
 @router.post("", status_code=201, response_model=CreatedPaymentOut)
