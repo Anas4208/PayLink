@@ -501,6 +501,64 @@
         "title": "InquiryIn",
         "type": "object"
       },
+      "LedgerEntryOut": {
+        "description": "One ledger row: a signed amount in one bucket, with the reason for it.",
+        "properties": {
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "entry_type": {
+            "title": "Entry Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "payment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "entry_type",
+          "bucket",
+          "amount",
+          "reason",
+          "payment_id",
+          "created_at"
+        ],
+        "title": "LedgerEntryOut",
+        "type": "object"
+      },
       "LevelIn": {
         "additionalProperties": false,
         "description": "A verification level change, with the reason an operator would give.",
@@ -1137,6 +1195,58 @@
         ],
         "title": "Template",
         "type": "string"
+      },
+      "TopUpIn": {
+        "additionalProperties": false,
+        "description": "A top-up: by card, or in cash at an agent's terminal (US-04, US-05).",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Amount",
+            "type": "string"
+          },
+          "method": {
+            "default": "CARD",
+            "enum": [
+              "CARD",
+              "AGENT_CASH"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "amount"
+        ],
+        "title": "TopUpIn",
+        "type": "object"
       },
       "ValidationError": {
         "properties": {
@@ -2316,6 +2426,120 @@
           }
         },
         "summary": "Read",
+        "tags": [
+          "wallets"
+        ]
+      }
+    },
+    "/wallets/{wallet_id}/ledger": {
+      "get": {
+        "description": "A wallet's ledger rows, newest first (US-03).",
+        "operationId": "ledger_wallets__wallet_id__ledger_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Wallet Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LedgerEntryOut"
+                  },
+                  "title": "Response Ledger Wallets  Wallet Id  Ledger Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ledger",
+        "tags": [
+          "wallets"
+        ]
+      }
+    },
+    "/wallets/{wallet_id}/topups": {
+      "post": {
+        "description": "Put money in: by card, or in cash from an agent's own wallet (US-04, US-05).\n\nA card top-up writes one row. An agent's cash top-up writes two, the agent's\nout and the customer's in, and needs the agent to have the money: that is why\n``agent_id`` is required for it and refused for a card.",
+        "operationId": "top_up_wallets__wallet_id__topups_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wallet_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Wallet Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TopUpIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WalletOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Top Up",
         "tags": [
           "wallets"
         ]

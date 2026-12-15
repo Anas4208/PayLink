@@ -48,6 +48,7 @@ from src.core.fees import FeeRule, commission_for, fee_for_service
 from src.core.types import (
     CallbackResult,
     CreateResult,
+    LedgerEntry,
     NewPayment,
     Payment,
     PaymentEvent,
@@ -871,6 +872,141 @@ def get_wallet_balance(conn: psycopg.Connection, wallet_id: UUID) -> WalletBalan
     available = _balance(conn, wallet_id, "AVAILABLE")
     held = _balance(conn, wallet_id, "HELD")
     return WalletBalance(available=available, held=held, total=available + held)
+
+
+LEDGER_COLUMNS = (
+    "id, wallet_id, payment_id, entry_type, bucket, amount, reason, created_at"
+)
+
+
+def _ledger_entry_from_row(row: dict) -> LedgerEntry:
+    return LedgerEntry(
+        id=row["id"],
+        wallet_id=row["wallet_id"],
+        payment_id=row["payment_id"],
+        entry_type=row["entry_type"],
+        bucket=row["bucket"],
+        amount=row["amount"],
+        reason=row["reason"],
+        created_at=row["created_at"],
+    )
+
+
+def ledger_history(
+    conn: psycopg.Connection, wallet_id: UUID, *, limit: int = 50
+) -> list[LedgerEntry]:
+    """A wallet's ledger rows, newest first (US-03).
+
+    The balance is the sum of these rows, so this is the record behind the number
+    get_wallet_balance returns. Raises NotFoundError for a wallet that does not
+    exist, so an empty list always means an empty wallet and never a typo.
+    """
+    if _fetchone(conn, "SELECT id FROM wallets WHERE id = %s", (wallet_id,)) is None:
+        raise NotFoundError(f"no wallet {wallet_id}")
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            f"SELECT {LEDGER_COLUMNS} FROM ledger_entries WHERE wallet_id = %s "
+            "ORDER BY created_at DESC, id DESC LIMIT %s",
+            (wallet_id, limit),
+        )
+        rows = cursor.fetchall()
+    return [_ledger_entry_from_row(row) for row in rows]
+
+
+def _require_positive(amount: Decimal, what: str) -> Decimal:
+    if not isinstance(amount, Decimal):
+        raise ValidationError(f"{what} must be a Decimal, not {type(amount).__name__}")
+    if amount <= 0:
+        raise ValidationError(f"{what} must be positive")
+    return amount
+
+
+def top_up_card(
+    conn: psycopg.Connection,
+    wallet_id: UUID,
+    amount: Decimal,
+    *,
+    reason: str | None = None,
+) -> WalletBalance:
+    """Card top-up (US-04): one TOPUP_CARD row in AVAILABLE, and the new balance.
+
+    A declined card never reaches this function: the decision belongs to whoever
+    talks to the acquirer, and a refusal there means no row is written at all.
+    Raises ValidationError for a non-positive amount, NotFoundError for a wallet
+    that does not exist.
+    """
+    amount = _require_positive(amount, "a top-up amount")
+    with conn.transaction():
+        if _fetchone(conn, "SELECT id FROM wallets WHERE id = %s FOR UPDATE", (wallet_id,)) is None:
+            raise NotFoundError(f"no wallet {wallet_id}")
+        _ledger_entry(
+            conn,
+            wallet_id,
+            None,
+            "TOPUP_CARD",
+            "AVAILABLE",
+            amount,
+            reason or "card top-up",
+        )
+        return get_wallet_balance(conn, wallet_id)
+
+
+def agent_cash_top_up(
+    conn: psycopg.Connection,
+    agent_id: UUID,
+    customer_id: UUID,
+    amount: Decimal,
+    *,
+    reason: str | None = None,
+) -> WalletBalance:
+    """Agent cash top-up (US-05): two rows, the agent's out and the customer's in.
+
+    The agent's wallet must cover it; a wallet that cannot is InsufficientFunds
+    and nothing is written, because the two rows commit together or not at all.
+    Both wallets are locked before either is read, in one statement, so two
+    top-ups between the same pair cannot deadlock each other.
+
+    Raises ValidationError, NotFoundError, InsufficientFunds.
+    """
+    amount = _require_positive(amount, "a top-up amount")
+    with conn.transaction():
+        agent_wallet = _wallet_id(conn, "AGENT", agent_id)
+        customer_wallet = _wallet_id(conn, "CUSTOMER", customer_id)
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM wallets WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                ([agent_wallet, customer_wallet],),
+            )
+            cursor.fetchall()
+        available = _balance(conn, agent_wallet, "AVAILABLE")
+        if available < amount:
+            raise InsufficientFunds(
+                f"the agent wallet has {available} available, the top-up needs {amount}"
+            )
+        note = reason or "agent cash top-up"
+        _ledger_entry(
+            conn, agent_wallet, None, "AGENT_CASH_DEBIT", "AVAILABLE", -amount, note
+        )
+        _ledger_entry(
+            conn, customer_wallet, None, "AGENT_CASH_CREDIT", "AVAILABLE", amount, note
+        )
+        return get_wallet_balance(conn, customer_wallet)
+
+
+def customer_for_wallet(conn: psycopg.Connection, wallet_id: UUID) -> UUID:
+    """The customer a CUSTOMER wallet belongs to.
+
+    A wallet is addressed by its id in the API and by its owner in the core, so
+    this is the one translation between the two. Raises NotFoundError for a
+    wallet that does not exist and ValidationError for an agent's or the
+    platform's wallet, which no customer route may spend from.
+    """
+    row = _fetchone(conn, "SELECT owner_type, owner_id FROM wallets WHERE id = %s", (wallet_id,))
+    if row is None:
+        raise NotFoundError(f"no wallet {wallet_id}")
+    if row["owner_type"] != "CUSTOMER":
+        raise ValidationError(f"wallet {wallet_id} does not belong to a customer")
+    return row["owner_id"]
 
 
 def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:

@@ -111,6 +111,20 @@ class WalletBalance:
 
 
 @dataclass(frozen=True)
+class LedgerEntry:
+    """One row of ledger_entries: a signed amount in one bucket of one wallet."""
+
+    id: UUID
+    wallet_id: UUID
+    payment_id: UUID | None
+    entry_type: str
+    bucket: str
+    amount: Decimal
+    reason: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class PaymentEvent:
     """One row of payment_events: a state change and why."""
 

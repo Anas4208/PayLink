@@ -273,6 +273,31 @@ class WalletOut(BaseModel):
     currency: str = CURRENCY
 
 
+class TopUpIn(BaseModel):
+    """A top-up: by card, or in cash at an agent's terminal (US-04, US-05)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    amount: PositiveMoney
+    method: Literal["CARD", "AGENT_CASH"] = "CARD"
+    agent_id: UUID | None = None
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+
+
+class LedgerEntryOut(BaseModel):
+    """One ledger row: a signed amount in one bucket, with the reason for it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    entry_type: str
+    bucket: str
+    amount: Money
+    reason: str
+    payment_id: UUID | None
+    created_at: datetime
+
+
 class CommissionOut(BaseModel):
     """What an agent earns on one fee (US-19)."""
 
