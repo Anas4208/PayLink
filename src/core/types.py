@@ -28,11 +28,34 @@ class PaymentState(str, Enum):
     REFUNDED = "REFUNDED"
 
 
+class VerificationLevel(str, Enum):
+    """What a customer has proved. Basic pays less a day than Verified (US-02)."""
+
+    BASIC = "BASIC"
+    VERIFIED = "VERIFIED"
+
+
 class RefundStatus(str, Enum):
     REQUESTED = "REQUESTED"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     PAID = "PAID"
+
+
+@dataclass(frozen=True)
+class Customer:
+    """One row of customers, without the password hash.
+
+    The hash never leaves src/core/accounts.py: nothing that renders a customer
+    has any use for it, and a field that is never carried cannot leak.
+    """
+
+    id: UUID
+    phone: str
+    level: VerificationLevel
+    blocked: bool
+    blocked_until: datetime | None
+    created_at: datetime
 
 
 @dataclass(frozen=True)

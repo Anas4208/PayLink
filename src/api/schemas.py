@@ -28,7 +28,7 @@ from pydantic import (
 
 from src.billers.models import BillerOutcome
 from src.core.fees import AGENT_COMMISSION_RATE
-from src.core.types import CURRENCY, PaymentState, RefundStatus
+from src.core.types import CURRENCY, PaymentState, RefundStatus, VerificationLevel
 from src.notifications.models import ChannelKind, DeliveryStatus, Template
 
 MONEY_QUANTUM = Decimal("0.01")
@@ -76,6 +76,69 @@ Money = Annotated[
 """An exact EGP amount: Decimal in the code, a two-decimal string on the wire."""
 
 PositiveMoney = Annotated[Money, Field(gt=0)]
+
+
+# --- accounts ---------------------------------------------------------------
+
+PHONE_PATTERN = r"^\+[1-9][0-9]{7,14}$"
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 256
+
+
+class RegisterIn(BaseModel):
+    """A new customer: one phone number and one password, nothing else."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(pattern=PHONE_PATTERN)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
+class CustomerOut(BaseModel):
+    """One customer, without the password hash: it never leaves the core."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    phone: str
+    level: VerificationLevel
+    blocked: bool
+    blocked_until: datetime | None
+    created_at: datetime
+
+
+class SignInIn(BaseModel):
+    """The credentials a sign-in checks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(pattern=PHONE_PATTERN)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class SessionOut(BaseModel):
+    """What a correct password earns, and what it does not.
+
+    ``token`` is always null: this app has no session scheme yet, so the answer
+    says so instead of handing back a string that means nothing.
+    """
+
+    customer_id: UUID
+    level: VerificationLevel
+    token: str | None = None
+    token_note: str = (
+        "no session token: this API has no authentication scheme yet, so a caller "
+        "must be trusted by the network it comes from (docs/api-gaps.md, gap 1)"
+    )
+
+
+class LevelIn(BaseModel):
+    """A verification level change, with the reason an operator would give."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level: Literal["BASIC", "VERIFIED"]
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
 
 
 # --- payments ---------------------------------------------------------------

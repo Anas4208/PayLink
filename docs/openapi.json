@@ -292,6 +292,54 @@
         "title": "CreatedPaymentOut",
         "type": "object"
       },
+      "CustomerOut": {
+        "description": "One customer, without the password hash: it never leaves the core.",
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "boolean"
+          },
+          "blocked_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Until"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/VerificationLevel"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "phone",
+          "level",
+          "blocked",
+          "blocked_until",
+          "created_at"
+        ],
+        "title": "CustomerOut",
+        "type": "object"
+      },
       "DeliveryOut": {
         "description": "One message and what happened to it.",
         "properties": {
@@ -451,6 +499,37 @@
           "account"
         ],
         "title": "InquiryIn",
+        "type": "object"
+      },
+      "LevelIn": {
+        "additionalProperties": false,
+        "description": "A verification level change, with the reason an operator would give.",
+        "properties": {
+          "level": {
+            "enum": [
+              "BASIC",
+              "VERIFIED"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "level"
+        ],
+        "title": "LevelIn",
         "type": "object"
       },
       "OutcomeIn": {
@@ -911,6 +990,29 @@
         "title": "RefundStatus",
         "type": "string"
       },
+      "RegisterIn": {
+        "additionalProperties": false,
+        "description": "A new customer: one phone number and one password, nothing else.",
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 8,
+            "title": "Password",
+            "type": "string"
+          },
+          "phone": {
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "password"
+        ],
+        "title": "RegisterIn",
+        "type": "object"
+      },
       "RejectIn": {
         "additionalProperties": false,
         "description": "Refuse a payment before any money moved: INITIATED -> REJECTED.",
@@ -969,6 +1071,64 @@
         "title": "ReleaseIn",
         "type": "object"
       },
+      "SessionOut": {
+        "description": "What a correct password earns, and what it does not.\n\n``token`` is always null: this app has no session scheme yet, so the answer\nsays so instead of handing back a string that means nothing.",
+        "properties": {
+          "customer_id": {
+            "format": "uuid",
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/VerificationLevel"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          },
+          "token_note": {
+            "default": "no session token: this API has no authentication scheme yet, so a caller must be trusted by the network it comes from (docs/api-gaps.md, gap 1)",
+            "title": "Token Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id",
+          "level"
+        ],
+        "title": "SessionOut",
+        "type": "object"
+      },
+      "SignInIn": {
+        "additionalProperties": false,
+        "description": "The credentials a sign-in checks.",
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "phone": {
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phone",
+          "password"
+        ],
+        "title": "SignInIn",
+        "type": "object"
+      },
       "Template": {
         "description": "The messages this system sends: one value per thing a customer is told.",
         "enum": [
@@ -1017,6 +1177,15 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "VerificationLevel": {
+        "description": "What a customer has proved. Basic pays less a day than Verified (US-02).",
+        "enum": [
+          "BASIC",
+          "VERIFIED"
+        ],
+        "title": "VerificationLevel",
+        "type": "string"
       },
       "WalletOut": {
         "description": "Available, held and total, summed from the ledger.",
@@ -1167,6 +1336,102 @@
         "summary": "Inquiry",
         "tags": [
           "billers"
+        ]
+      }
+    },
+    "/customers": {
+      "post": {
+        "description": "Register a customer at the basic level, with an empty wallet (US-01).",
+        "operationId": "create_customer_customers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Customer",
+        "tags": [
+          "accounts"
+        ]
+      }
+    },
+    "/customers/{customer_id}/level": {
+      "post": {
+        "description": "Upgrade or downgrade a customer's verification level (US-02).",
+        "operationId": "change_level_customers__customer_id__level_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Customer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LevelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Level",
+        "tags": [
+          "accounts"
         ]
       }
     },
@@ -1967,6 +2232,48 @@
         "summary": "Poll",
         "tags": [
           "reconciliation"
+        ]
+      }
+    },
+    "/sessions": {
+      "post": {
+        "description": "Check a password and say who it belongs to.\n\nA wrong password and an unknown number answer the same 401, so this route\ncannot be used to find out which phone numbers have accounts.",
+        "operationId": "sign_in_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sign In",
+        "tags": [
+          "accounts"
         ]
       }
     },

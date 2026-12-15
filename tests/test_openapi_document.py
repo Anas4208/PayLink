@@ -29,7 +29,7 @@ def test_the_schema_carries_every_operation_the_app_serves():
         if method in {"get", "post", "put", "patch", "delete"}
     ]
 
-    assert len(operations) == 21
+    assert len(operations) == 24
     assert ("/payments", "post") in operations
     assert ("/reconciliation/poll", "post") in operations
 

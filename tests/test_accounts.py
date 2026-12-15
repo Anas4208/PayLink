@@ -11,7 +11,12 @@ import pytest
 from conftest import Seeded
 
 from src.core.accounts import authenticate, register, set_level, verify_password
-from src.core.errors import DuplicateAccount, InvalidCredentials, NotFoundError, ValidationError
+from src.core.errors import (
+    DuplicateAccount,
+    InvalidCredentials,
+    NotFoundError,
+    ValidationError,
+)
 from src.core.types import VerificationLevel
 
 PHONE = "+201000000099"
