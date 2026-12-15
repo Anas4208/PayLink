@@ -12,6 +12,8 @@ from src.api.callbacks import router as callbacks_router
 from src.api.routers import (
     payments,
     ops,
+    wallets,
+    fees,
 )
 
 DESCRIPTION = """\
@@ -37,6 +39,8 @@ errors.install(app)
 app.include_router(callbacks_router)
 app.include_router(payments.router)
 app.include_router(ops.router)
+app.include_router(wallets.router)
+app.include_router(fees.router)
 
 @app.get("/health", tags=["health"])
 def health() -> dict[str, str]:
