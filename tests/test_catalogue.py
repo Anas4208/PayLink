@@ -34,7 +34,8 @@ def test_a_service_says_which_fields_it_needs(conn, seeded: Seeded):
         (Jsonb([{"name": "meter", "label": "Meter number"}]), seeded.electroco_service_id),
     )
 
-    service = billers_with_services(conn)[1].services[0]
+    catalogue = {biller.code: biller for biller in billers_with_services(conn)}
+    service = catalogue["ELECTROCO"].services[0]
     assert service.required_fields == [{"name": "meter", "label": "Meter number"}]
 
 

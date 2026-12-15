@@ -329,11 +329,32 @@ class CommissionOut(BaseModel):
 # --- billers ----------------------------------------------------------------
 
 
+class ServiceOut(BaseModel):
+    """One service a biller sells: what it is, what it needs, what it accepts."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    min_amount: Money
+    max_amount: Money
+    required_fields: list[dict] = Field(default_factory=list)
+
+
 class BillerOut(BaseModel):
-    """One adapter in the registry: the code a request names, and its name."""
+    """One biller, everything it sells, and whether the app can pay it.
+
+    ``adapter`` is false for a billers row nobody wrote an adapter for: the row is
+    real, it is listed, and a payment to it would fail, so the answer says which.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
 
     code: str
     name: str
+    protocol: str
+    services: list[ServiceOut] = Field(default_factory=list)
+    adapter: bool
 
 
 class InquiryIn(BaseModel):

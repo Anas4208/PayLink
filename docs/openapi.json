@@ -75,8 +75,12 @@
         "type": "object"
       },
       "BillerOut": {
-        "description": "One adapter in the registry: the code a request names, and its name.",
+        "description": "One biller, everything it sells, and whether the app can pay it.\n\n``adapter`` is false for a billers row nobody wrote an adapter for: the row is\nreal, it is listed, and a payment to it would fail, so the answer says which.",
         "properties": {
+          "adapter": {
+            "title": "Adapter",
+            "type": "boolean"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -84,11 +88,24 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "protocol": {
+            "title": "Protocol",
+            "type": "string"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceOut"
+            },
+            "title": "Services",
+            "type": "array"
           }
         },
         "required": [
           "code",
-          "name"
+          "name",
+          "protocol",
+          "adapter"
         ],
         "title": "BillerOut",
         "type": "object"
@@ -1206,6 +1223,52 @@
         "title": "ReleaseIn",
         "type": "object"
       },
+      "ServiceOut": {
+        "description": "One service a biller sells: what it is, what it needs, what it accepts.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "min_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Min Amount",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required_fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Required Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "min_amount",
+          "max_amount"
+        ],
+        "title": "ServiceOut",
+        "type": "object"
+      },
       "SessionOut": {
         "description": "What a correct password earns, and what it does not.\n\n``token`` is always null: this app has no session scheme yet, so the answer\nsays so instead of handing back a string that means nothing.",
         "properties": {
@@ -1432,7 +1495,7 @@
   "paths": {
     "/billers": {
       "get": {
-        "description": "Every biller the app can talk to, by code.",
+        "description": "Every active biller with its active services (US-08).",
         "operationId": "catalogue_billers_get",
         "responses": {
           "200": {

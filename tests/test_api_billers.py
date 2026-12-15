@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import Seeded
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
