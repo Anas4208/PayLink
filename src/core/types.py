@@ -151,6 +151,30 @@ class Refund:
 
 
 @dataclass(frozen=True)
+class AuditEntry:
+    """One row of audit_log: what happened, who claimed to do it, and why.
+
+    ``before_state`` and ``after_state`` are the wallet bucket or the configuration
+    row before and after the change; null where a before or an after makes no
+    sense. ``authenticated`` is false on every row this API writes today: the
+    caller ids come from the request body (docs/api-gaps.md, gap 1), so an actor
+    is a claim and the column says so.
+    """
+
+    id: UUID
+    at: datetime
+    actor_type: str
+    actor_id: str
+    authenticated: bool
+    action: str
+    entity_type: str
+    entity_id: str
+    before_state: dict | None
+    after_state: dict | None
+    reason: str | None
+
+
+@dataclass(frozen=True)
 class CallbackResult:
     """What record_callback did with one delivery."""
 
