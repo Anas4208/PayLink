@@ -92,6 +92,49 @@ PAYLINK_HEALTH_INTERVAL=1 ./scripts/deploy.sh   # poll twice as often
 
 It deploys the commit you are on, then creates a throwaway branch whose only change is the command the container starts in the `Dockerfile`: uvicorn pointed at a module that does not exist, so the image still builds and the container exits immediately. It deploys that commit and checks that `deploy.sh` rolled back by itself: exit 1, `paylink:<previous sha>` running again, `/health` UP. It then deletes the throwaway branch and its image and leaves the stack on the commit you started from. Nothing under `src/` is touched and nothing is committed on your branch. The whole run is also written to `.deploy/rollback-proof.log`.
 
+## The pipeline, and the deploy on main
+
+`.github/workflows/ci.yml` runs three jobs:
+
+| Job | Runs on | What it does |
+| --- | ------- | ------------ |
+| `test` | every push and pull request | ruff, `compileall`, `pytest` with `--cov-fail-under=70`, then a check that no test was skipped. The total and the per-module table go to the run's summary page, and `coverage.xml` is attached to the run as the `coverage-xml` artifact. |
+| `docker` | every push and pull request | builds all three images, each tagged with its readable name and with the commit (`paylink:<sha>`), then prints the tags and fails if the commit tag is missing |
+| `deploy` | `main` only, and only after `test` and `docker` pass | brings the whole stack up with Docker Compose, applies the migrations, and waits for `/health` to answer `{"status":"UP"}`; the run fails if it does not. Then runs `rollback-proof.sh`, so the rollback is exercised on every deploy, not just described. |
+
+The deploy job runs `scripts/deploy.sh` and `scripts/rollback-proof.sh` rather than repeating their steps in YAML. Those are the same two scripts a person runs on a laptop, so the health check and the rollback in CI are the ones documented above.
+
+### Which runner the deploy job uses, and how to change it
+
+This repo deploys on **GitHub-hosted runners** (`runs-on: ubuntu-latest` in the
+`deploy` job). Docker is there, so a push to `main` really does start the stack,
+run the migrations and poll `/health`.
+
+The catch is that a hosted runner is thrown away when the job ends: the stack and
+the `paylink:<sha>` images go with it. Each deploy therefore starts on a fresh
+machine with nothing recorded in `.deploy/live_sha`, which is why the first
+deploy on a machine has no previous image to roll back to. That is enough to
+prove the deploy works, but it is not a machine that stays deployed.
+
+To deploy on a team laptop instead, so the stack stays up between runs and a
+failed deploy has a previous image to go back to:
+
+1. On the laptop: Docker with Compose 2.17 or newer, git, curl and python3, and
+the runner's user in the `docker` group (`sudo usermod -aG docker "$USER"`, then
+log out and back in). `./scripts/setup.sh` checks all of this.
+2. GitHub, the repo, Settings, Actions, Runners, **New self-hosted runner**. Run
+the commands it prints: `./config.sh --url ... --token ...`, then `./run.sh`, or
+`sudo ./svc.sh install && sudo ./svc.sh start` to keep it running.
+3. In `.github/workflows/ci.yml`, in the `deploy` job, change
+`runs-on: ubuntu-latest` to `runs-on: self-hosted`. That is the only change.
+4. Leave that runner's work directory alone. `.deploy/live_sha` and the
+`paylink:<sha>` images on that machine are what a rollback goes back to, which is
+why the deploy job checks out with `clean: false`.
+
+To go back to GitHub-hosted runners, put `runs-on: ubuntu-latest` back. The
+rollback then still fires inside a single run (`rollback-proof.sh` proves it),
+but there is no stack left behind to go back to.
+
 ## Notifications and reconciliation through a broker
 
 Notifications and reconciliation do not run inside the API process any more. They
