@@ -63,13 +63,13 @@ def default_limits(conn):
     reset_limits(conn)
 
 
-def create(conn, seeded, amount, *, customer_id=None, key=None):
-    """One create request for the seeded TopUpNet service (1.5%, 1.00 minimum)."""
+def create(conn, seeded, amount, *, customer_id=None, key=None, service_id=None):
+    """One create request, for TopUpNet (1.5%, 1.00 minimum) unless told otherwise."""
     return create_payment(
         conn,
         NewPayment(
             customer_id=customer_id or seeded.customer_id,
-            service_id=seeded.service_id,
+            service_id=service_id or seeded.service_id,
             amount=Decimal(amount),
             account="01001234567",
             idempotency_key=key or f"key-{uuid4()}",
@@ -150,13 +150,17 @@ def test_a_payment_just_over_the_daily_limit_is_refused(conn, seeded):
 def test_the_daily_limit_counts_the_total_with_the_fee(conn, seeded):
     """Ambiguity 1: the single-payment limit is on the bill, the daily one on the total.
 
-    A 5.00 payment is nowhere near the 5,000.00 daily limit on its own, but with
-    4,995.00 already paid today its 1.00 fee takes the day to 5,001.00.
+    4,992.00 of electricity today (4,994.50 with its 2.50 fee), then a 5.00
+    top-up. The two bills alone are 4,999.50, comfortably under the 5,000.00
+    daily limit, and the two totals are 5,000.50, which is not. The payment is
+    refused because of its 1.00 fee, and that is the decision this test holds.
     """
-    create(conn, seeded, "4995.00")
+    create(conn, seeded, "4992.00", service_id=seeded.electroco_service_id)
 
-    with pytest.raises(LimitExceeded):
+    with pytest.raises(LimitExceeded) as refused:
         create(conn, seeded, "5.00")
+
+    assert "5000.50" in str(refused.value)
 
 
 def test_a_rejected_payment_does_not_count_toward_the_daily_limit(conn, seeded):

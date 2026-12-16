@@ -36,7 +36,7 @@ from src.billers.models import (
     PaymentResult,
 )
 from src.broker.publisher import MessagePublisher, default_publisher
-from src.core import audit
+from src.core import audit, limits
 from src.core.errors import (
     AccountBlocked,
     IdempotencyConflict,
@@ -363,6 +363,11 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     replayed=True and touch no money. Same key, different hash:
     IdempotencyConflict.
 
+    The limits (FR-18) are checked after the fee is known, because the daily
+    limit counts the total with the fee, and before the row is inserted, so a
+    refused payment leaves nothing behind. A replayed key is answered before the
+    limits are read: the payment it returns was already checked when it was made.
+
     Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
     IdempotencyConflict. Also FeeRuleError when no rule covers the service
     today, which is a configuration fault rather than a bad request: it is not
@@ -391,7 +396,11 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
             service_id=str(cmd.service_id),
             amount=cmd.amount,
         )
-        payment_id = _insert_payment(conn, cmd, fee, cmd.amount + fee)
+        # FR-18, and before anything is written: a payment over a limit is
+        # refused here, so no row exists and no biller ever sees it.
+        total = cmd.amount + fee
+        limits.enforce(conn, customer_id=cmd.customer_id, amount=cmd.amount, total=total)
+        payment_id = _insert_payment(conn, cmd, fee, total)
         _transition(
             conn,
             _lock_payment(conn, payment_id),
