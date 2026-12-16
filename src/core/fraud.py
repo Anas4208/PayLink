@@ -242,6 +242,14 @@ def apply_block(conn: psycopg.Connection, refusal: VelocityExceeded) -> None:
     has rolled back. The audit row says the rule did it and not a person (FR-25),
     and it is written here rather than by the rule because only now is there a
     transaction that commits.
+
+    The commit at the end is the point of the function, not tidiness. The refusal
+    is on its way to a caller that will roll this connection back - the API layer
+    commits a request only when the route returns, and a refused payment's route
+    raises (src/api/deps.py) - so a block left pending would be erased and the
+    account would pay again a second later. The block is not part of the refused
+    payment and does not belong in its transaction. Nothing else is pending here:
+    the payment's own work was rolled back before this runs.
     """
     if refusal.customer_id is None or refusal.block_seconds <= 0:  # pragma: no cover
         return
@@ -252,6 +260,8 @@ def apply_block(conn: psycopg.Connection, refusal: VelocityExceeded) -> None:
         reason=refusal.reason,
         actor=audit.Actor.system("velocity-rule"),
     )
+    if not conn.autocommit:
+        conn.commit()
 
 
 # --- rule three: the single-payment limit ------------------------------------

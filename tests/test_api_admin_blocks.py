@@ -13,8 +13,10 @@ gets, and the audit row a reviewer reads.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
-from api_support import idempotent, payment_body
+from api_support import funded, idempotent, payment_body
 from conftest import count
 from fastapi.testclient import TestClient
 
@@ -23,6 +25,7 @@ from src.app import app
 BLOCK = "/admin/customers/{customer_id}/block"
 UNBLOCK = "/admin/customers/{customer_id}/unblock"
 PAY = "/payments"
+PAY_END_TO_END = "/payments/pay"
 AUDIT = "/admin/audit"
 
 
@@ -193,3 +196,48 @@ def test_unblocking_also_clears_a_timed_block(wired, conn, seeded, client):
         client.post(PAY, json=payment_body(seeded), headers=idempotent("key-2")).status_code
         == 201
     )
+
+
+# --- the block a refused payment leaves behind ------------------------------
+
+
+def test_the_block_a_refused_payment_leaves_survives_the_request(
+    wired, conn, seeded, client
+):
+    """The sixth payment is refused and the account stays blocked after the 409.
+
+    Found by running the CLI against a live API, on the end-to-end route: that
+    route reads the biller before it creates the payment, so the payment's
+    transaction is a savepoint inside the request's own transaction, and when the
+    refusal rolled that transaction back the block went with it. The next payment
+    was then refused by the velocity rule again instead of by the block. The block
+    is not part of the refused payment and has to outlive it.
+    """
+    funded(conn, seeded, Decimal("1000.00"))
+
+    for index in range(5):
+        paid = client.post(
+            PAY_END_TO_END, json=payment_body(seeded), headers=idempotent(f"key-{index}")
+        )
+        assert paid.status_code == 200, paid.text
+
+    sixth = client.post(
+        PAY_END_TO_END, json=payment_body(seeded), headers=idempotent("key-6")
+    )
+    assert sixth.status_code == 409
+    assert sixth.json()["error"] == "velocity_exceeded"
+
+    blocked_until = conn.execute(
+        "SELECT blocked_until FROM customers WHERE id = %s", (seeded.customer_id,)
+    ).fetchone()[0]
+    assert blocked_until is not None, (
+        "the block was written inside the refused payment's transaction and rolled "
+        "back with it: the account can pay again immediately"
+    )
+
+    seventh = client.post(
+        PAY_END_TO_END, json=payment_body(seeded), headers=idempotent("key-7")
+    )
+    assert seventh.status_code == 409
+    assert seventh.json()["error"] == "account_blocked"
+    assert "blocked until" in seventh.json()["detail"]
