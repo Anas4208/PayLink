@@ -37,6 +37,17 @@ _STATUS_FROM_DB = {
 }
 
 
+class DeliveryRejected(Exception):
+    """The database refused this message's delivery row, so retrying cannot help.
+
+    A constraint the message violates is permanent: the same message is refused
+    the same way on every attempt. It is separate from every other database error
+    because the worker has to answer it differently. Requeueing it is a loop that
+    never ends, and the retry policy in ``retry.py`` never gets to count an
+    attempt, because the row it would count is the row that cannot be written.
+    """
+
+
 @dataclass(frozen=True)
 class DeliveryRecord:
     """What is known about one message."""
@@ -87,30 +98,40 @@ class PostgresDeliveryStore:
 
     def claim(self, message: Message) -> DeliveryRecord:
         key = message_key(message)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO notification_deliveries
-                       (message_key, channel, template, recipient, subject, body,
-                        payment_reference)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (message_key) DO NOTHING
-                """,
-                (
-                    key,
-                    message.channel.value,
-                    message.template.value,
-                    message.to,
-                    message.subject,
-                    message.body,
-                    message.reference,
-                ),
-            )
-            row = conn.execute(
-                "SELECT status, attempts, last_error FROM notification_deliveries "
-                "WHERE message_key = %s",
-                (key,),
-            ).fetchone()
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO notification_deliveries
+                           (message_key, channel, template, recipient, subject, body,
+                            payment_reference)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (message_key) DO NOTHING
+                    """,
+                    (
+                        key,
+                        message.channel.value,
+                        message.template.value,
+                        message.to,
+                        message.subject,
+                        message.body,
+                        message.reference,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT status, attempts, last_error FROM notification_deliveries "
+                    "WHERE message_key = %s",
+                    (key,),
+                ).fetchone()
+        except (psycopg.errors.DataError, psycopg.errors.IntegrityError) as error:
+            # The row itself is unacceptable: a template or a channel the schema
+            # does not know, a value it will not take. The same message is refused
+            # the same way however many times it is tried, so this is not a
+            # failure the worker's attempts can do anything about. Everything else
+            # a connection raises - a database briefly unreachable, a transaction
+            # rolled back under us - stays an ordinary error, and the event goes
+            # back on the queue for the next worker.
+            raise DeliveryRejected(f"{key} refused by the database: {error}") from error
         if row is None:  # pragma: no cover - the insert above guarantees a row
             raise RuntimeError(f"no delivery row for {key} after inserting it")
         return DeliveryRecord(
@@ -218,6 +239,7 @@ class InMemoryDeliveryStore:
 
 __all__ = [
     "DeliveryRecord",
+    "DeliveryRejected",
     "DeliveryStore",
     "InMemoryDeliveryStore",
     "PostgresDeliveryStore",

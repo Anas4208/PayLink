@@ -33,7 +33,7 @@ from src.notifications.models import (
     Template,
 )
 from src.notifications.retry import RetryPolicy
-from src.notifications.store import InMemoryDeliveryStore
+from src.notifications.store import DeliveryRejected, InMemoryDeliveryStore
 from src.notifications.worker import NotificationWorker
 
 
@@ -279,6 +279,28 @@ def test_an_event_for_another_queue_is_ignored_and_acked():
     worker = a_worker(store, {ChannelKind.SMS: RecordingProvider()})
 
     assert worker.handle(reconciliation_requested()) is True
+    assert store.recent() == []
+
+
+def test_a_message_the_database_will_not_store_is_acked_not_requeued():
+    """A constraint the message violates is permanent: the four attempts cannot help.
+
+    The attempts are counted on the delivery row, so when the row itself is refused
+    there is nothing to count and every redelivery fails the same way. The event
+    has to be acknowledged, or it spins at the head of the queue and, at prefetch
+    1, nothing behind it is delivered either.
+    """
+
+    class Refusing(InMemoryDeliveryStore):
+        def claim(self, message):
+            raise DeliveryRejected("payment_refused:sms:-:+201000000001 refused")
+
+    store = Refusing()
+    sms = RecordingProvider()
+    worker = NotificationWorker(store, {ChannelKind.SMS: sms})
+
+    assert worker.handle(notification_requested(a_message())) is True
+    assert sms.attempts == 0, "a message the schema refuses is not a provider failure"
     assert store.recent() == []
 
 
