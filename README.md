@@ -252,6 +252,7 @@ docker build -t paylink .
 ## Docs
 
 - Requirements: `docs/requirements.md`
+- [Measured non-functional requirements, load benchmark and outage test](docs/non-functional-results.md)
 - Database schema: `db/migrations/`, applied by `python -m scripts.migrate up`
 - Reference data: `db/seeds/`, applied by `python -m scripts.seed`
 - Environment template: `.env.example`
