@@ -5,8 +5,12 @@ __pycache__/
 .env.*
 !.env.example
 
-# Coverage output from pytest --cov, written by the test run.
+# Coverage output from pytest --cov, written by the test run. coverage.xml is
+# the report CI uploads as an artifact; kept out of the tree here so a local
+# pytest run does not leave an untracked file that makes deploy.sh refuse to
+# deploy on a "dirty" tree.
 .coverage
+coverage.xml
 htmlcov/
 
 # Local deploy state: which commit is live, and the deploy and rollback history.

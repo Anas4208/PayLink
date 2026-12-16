@@ -121,6 +121,7 @@ jobs:
           python -m pytest
           --cov=src --cov=scripts
           --cov-report=term-missing
+          --cov-report=xml
           --cov-fail-under=70
           --junitxml=/tmp/pytest.xml
 
@@ -141,6 +142,33 @@ jobs:
           )
           print(f"{len(cases)} tests ran, none skipped")
           PY
+
+      # The coverage number belongs where somebody reads the run, not only in a
+      # log they have to open and scroll: the run's own summary page gets the
+      # total and the same per-module table pytest printed. `if: always()` so a
+      # run that failed the 70% gate still shows what the coverage was.
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            printf '## Coverage\n\n'
+            printf 'Total: **%s** of lines covered (the gate is 70%%).\n\n' \
+              "$(python -m coverage report 2>/dev/null | awk '$1 == "TOTAL" { print $NF }')"
+            printf '```\n'
+            python -m coverage report -m
+            printf '```\n'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The data behind the table, so the number can be checked without re-running
+      # the suite. `if-no-files-found: error` because a missing coverage.xml means
+      # the coverage flags above did not take effect, which is worth failing on.
+      - name: Upload the coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: error
 
   docker:
     runs-on: ubuntu-latest
