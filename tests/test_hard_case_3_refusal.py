@@ -233,7 +233,12 @@ def test_the_hold_is_released_in_the_ledger_and_not_only_marked(conn, seeded, wa
 
 
 def test_the_customer_gets_an_sms_that_says_why_in_words(conn, seeded, water, notifier, channel):
-    """One SMS, to the customer's phone, with the reason and the money back."""
+    """One SMS, to the customer's phone, with the reason and the money back.
+
+    A failure is told over SMS and push (FR-22), so the customer gets two
+    messages; this test is about the SMS, and the push that comes with it is
+    asserted here and in tests/test_fr22_push_notifications.py.
+    """
     fund_wallet(conn, seeded.customer_wallet, WATER_TOTAL)
 
     payment = payments.pay_bill(
@@ -244,7 +249,7 @@ def test_the_customer_gets_an_sms_that_says_why_in_words(conn, seeded, water, no
     )
 
     sent = messages(notifier)
-    assert len(sent) == 1
+    assert [message.channel for message in sent] == [ChannelKind.SMS, ChannelKind.PUSH]
     message = sent[0]
     assert message.template is Template.PAYMENT_FAILED
     assert message.channel is ChannelKind.SMS
@@ -252,6 +257,11 @@ def test_the_customer_gets_an_sms_that_says_why_in_words(conn, seeded, water, no
     assert message.reference == payment.reference
     assert channel.sent == [message]
     assert notifier.deliveries[0].status is DeliveryStatus.SENT
+
+    pushed = sent[1]
+    assert pushed.template is Template.PAYMENT_FAILED
+    assert pushed.reference == payment.reference
+    assert pushed.body == message.body, "the push carries the same words as the SMS"
 
     body = message.body
     assert "AquaCo" in body, "the customer is told which provider refused it"
@@ -273,7 +283,10 @@ def test_the_sms_is_sent_by_the_notification_module_not_inline(conn, seeded, wat
         notifier=notifier,
     )
 
-    assert len(messages(notifier)) == 1
+    assert [message.channel for message in messages(notifier)] == [
+        ChannelKind.SMS,
+        ChannelKind.PUSH,
+    ]
     assert channel.threads == ["notifications"]
 
 
@@ -336,8 +349,15 @@ def test_a_refusal_is_not_the_timeout_path(conn, seeded, water, notifier):
     assert payments.get_wallet_balance(conn, seeded.customer_wallet).held == WATER_TOTAL
 
     sent = messages(notifier)
+    # The refusal is told over SMS and push (FR-22); the timeout is one SMS.
     assert [message.template for message in sent] == [
+        Template.PAYMENT_FAILED,
         Template.PAYMENT_FAILED,
         Template.PAYMENT_PROCESSING,
     ]
-    assert sent[1].reference == silent.reference
+    assert [message.channel for message in sent] == [
+        ChannelKind.SMS,
+        ChannelKind.PUSH,
+        ChannelKind.SMS,
+    ]
+    assert sent[2].reference == silent.reference

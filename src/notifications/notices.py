@@ -1,11 +1,12 @@
 """Which message a payment owes, and how to reach the customer it is for.
 
 *What* a customer is told is the Notifications module's decision and it lives in
-``src/notifications/templates.py``: ``notice_for`` picks the receipt, the
-"being processed" message or the refusal with the money back, and words it. The
-money core asks that same function (``payments._customer_notice``), so a payment
-cannot be described one way when it is paid and another way when a re-query is
-what settles it.
+``src/notifications/templates.py``: ``notices_for`` picks the receipt, the
+"being processed" message or the refusal with the money back, words it, and
+says how many channels carry it (FR-22: a completion and a failure go out over
+SMS and push). The money core asks that same function
+(``payments._customer_notices``), so a payment cannot be described one way when
+it is paid and another way when a re-query is what settles it.
 
 What this module adds is the two lookups that question needs and the money core
 does for itself inside its own transaction: the customer's phone, and the name of
@@ -20,7 +21,7 @@ import psycopg
 
 from src.core.types import Payment
 from src.notifications.models import Message
-from src.notifications.templates import notice_for
+from src.notifications.templates import notices_for
 
 
 def customer_phone(conn: psycopg.Connection, customer_id) -> str:
@@ -43,13 +44,13 @@ def biller_name(conn: psycopg.Connection, service_id) -> str:
     return row[0] if row is not None else "your biller"
 
 
-def customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
-    """What this payment owes the customer, or nothing, in the module's words."""
-    return notice_for(
+def customer_notices(conn: psycopg.Connection, payment: Payment) -> list[Message]:
+    """Every message this payment owes the customer, one per channel, in the module's words."""
+    return notices_for(
         payment,
         to=customer_phone(conn, payment.customer_id),
         biller=biller_name(conn, payment.service_id),
     )
 
 
-__all__ = ["biller_name", "customer_notice", "customer_phone"]
+__all__ = ["biller_name", "customer_notices", "customer_phone"]
