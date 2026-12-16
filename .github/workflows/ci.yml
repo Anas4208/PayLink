@@ -179,14 +179,28 @@ jobs:
       # Every runnable component has its own Dockerfile, so every one of them
       # has to build: a broken worker image is a stack that starts and never
       # delivers a notification.
+      #
+      # Each image gets two tags. The readable one (paylink) is what a person
+      # types locally; the commit one (paylink:<sha>) is what a rollback names.
+      # scripts/deploy.sh builds and records exactly these names in
+      # .deploy/live_sha, so the images this job proves build are the images a
+      # deploy would run, and the run says which commit they are.
       - name: Build the app image
-        run: docker build -t paylink .
+        run: docker build -t paylink -t "paylink:${GITHUB_SHA}" .
 
       - name: Build the notification worker image
-        run: docker build -f Dockerfile.notifications -t paylink-notifications .
+        run: docker build -f Dockerfile.notifications -t paylink-notifications -t "paylink-notifications:${GITHUB_SHA}" .
 
       - name: Build the reconciliation worker image
-        run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation .
+        run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation -t "paylink-reconciliation:${GITHUB_SHA}" .
+
+      - name: Show the tags this run built
+        run: |
+          docker image ls --format '{{.Repository}}:{{.Tag}}' \
+            | grep -E '^paylink(-notifications|-reconciliation)?:' \
+            | sort
+          docker image ls --format '{{.Repository}}:{{.Tag}}' \
+            | grep -qx "paylink:${GITHUB_SHA}"
 
   # The deploy half of the pipeline: on main, and only once the tests and the
   # image builds above have passed, bring the whole stack up on this machine,
