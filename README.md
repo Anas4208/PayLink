@@ -23,11 +23,16 @@ Expected response: `{"status":"UP"}`
 
 API docs (Swagger UI): http://localhost:8000/docs
 
-`docker compose up --build` starts six services: `db`, the one-shot `migrate`,
-the `broker` (RabbitMQ), `app`, and the two workers, `notifications` and
-`reconciliation`. The notification worker and the reconciliation worker are
-separate processes because the work they do has to outlive the API; see
+`docker compose up --build` starts ten services: `db`, the one-shot `migrate`,
+the `broker` (RabbitMQ), `app`, the two workers, `notifications` and
+`reconciliation`, and the four mock billers, `electroco`, `aquaco`, `topupnet`
+and `netco`. The notification worker and the reconciliation worker are separate
+processes because the work they do has to outlive the API; see
 [Notifications and reconciliation through a broker](#notifications-and-reconciliation-through-a-broker).
+The billers are separate services because the brief asks for a Dockerfile per
+runnable component and a compose file that starts the mock billers, and the app
+pays through them over HTTP; see
+[The mock billers, as services](docs/mock-biller-services.md).
 
 The queue itself is visible while the stack runs: http://localhost:15672,
 `paylink` / `paylink`. That is a development credential in a Compose file, not a
@@ -188,12 +193,20 @@ What is still in-process, and why, is in
 
 ## What the mock billers remember
 
+There are two transports for the billers. `PAYLINK_BILLER_TRANSPORT=http`, which
+Compose sets, means the four services in `mock_billers/` are the billers and the
+app reaches them over HTTP; that is
+[its own page](docs/mock-biller-services.md). The default,
+`PAYLINK_BILLER_TRANSPORT=in_process`, is the fakes in `src/billers/`, which is
+what the test suite runs against. This section is about those fakes: how they
+remember a payment, and why that memory is not in the adapter.
+
 The billers are fakes that live inside the app, and two of the brief's hard cases need one that remembers a payment after the request that made it has returned: case 2 (no answer, so the payment is re-queried at 1, 5 and 15 minutes) and case 6 (the answer arrives later, as a callback). A request builds its own adapter (`src/api/routing.py`), so that memory cannot live in the adapter. It lives in a store the registry injects, `src/billers/state.py`, and there are two of them:
 
 - `MemoryBillerState`, the default: one process, one dictionary. A test and a single-process run get this.
 - `FileBillerState`: one JSON file per book in a directory, read and written under an exclusive lock. Set `PAYLINK_BILLER_STATE_DIR` and every process that can see the directory shares one biller state.
 
-Compose sets `PAYLINK_BILLER_STATE_DIR=/var/lib/paylink/billers` on the `app` and `reconciliation` services, on the `paylink-billers` volume, because those are the two processes that need the same billers: the app takes the payment and the worker runs the retry. Without the shared directory the worker would ask a biller that had never seen the payment, answer NOT_FOUND, and the retry would never settle anything.
+Compose sets `PAYLINK_BILLER_STATE_DIR=/var/lib/paylink/billers` on the `app` and `reconciliation` services, on the `paylink-billers` volume, because those are the two processes that need the same billers: the app takes the payment and the worker runs the retry. Without the shared directory the worker would ask a biller that had never seen the payment, answer NOT_FOUND, and the retry would never settle anything. With the HTTP transport this directory is not used: the payment is in the biller's own container, which is the point of moving it out.
 
 The asynchronous billers' callbacks are delivered by `src/api/callback_delivery.py`, a thread the app starts in its lifespan, so it runs under uvicorn and not only in a test. It posts each queued callback to the biller's own route, at `PAYLINK_CALLBACK_BASE_URL` (the app's own address), signed with `PAYLINK_TOPUPNET_CALLBACK_SECRET`, which is what a real biller does. Without that secret the biller cannot sign anything, so the payment stays `SENT_TO_BILLER`.
 
@@ -345,6 +358,7 @@ docker build -t paylink .
 ## Docs
 
 - Requirements: `docs/requirements.md`
+- [The mock billers, as services](docs/mock-biller-services.md)
 - [Measured non-functional requirements, load benchmark and outage test](docs/non-functional-results.md)
 - Database schema: `db/migrations/`, applied by `python -m scripts.migrate up`
 - Reference data: `db/seeds/`, applied by `python -m scripts.seed`
