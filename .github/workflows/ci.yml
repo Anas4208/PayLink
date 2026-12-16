@@ -10,9 +10,14 @@ jobs:
 
     # Same image, database and credentials as docker-compose.yml, so a test that
     # passes here runs the same way locally.
+    #
+    # The images are pulled from AWS ECR Public, not Docker Hub: Docker Hub
+    # rate-limits the shared GitHub runner IPs (429/401), which failed this job
+    # before any project code ran. ECR Public serves the same Docker Official
+    # Images and allows anonymous pulls.
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_DB: paylink
           POSTGRES_USER: paylink
@@ -29,7 +34,7 @@ jobs:
       # passes here is the one that runs in the stack. Without this service
       # tests/test_broker_amqp.py skips, and the "no skips" step below fails.
       rabbitmq:
-        image: rabbitmq:3.13
+        image: public.ecr.aws/docker/library/rabbitmq:3.13
         env:
           RABBITMQ_DEFAULT_USER: paylink
           RABBITMQ_DEFAULT_PASS: paylink

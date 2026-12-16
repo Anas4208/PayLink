@@ -3,7 +3,8 @@
 # One Dockerfile per runnable component (brief, technical requirements), so this
 # image runs exactly one thing: python -m mock_billers.aquaco.
 
-FROM python:3.13-slim
+# Base image from AWS ECR Public: Docker Hub rate-limits the GitHub runner IPs.
+FROM public.ecr.aws/docker/library/python:3.13-slim
 
 WORKDIR /app
 

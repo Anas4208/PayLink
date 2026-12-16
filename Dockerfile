@@ -1,4 +1,5 @@
-FROM python:3.13-slim
+# Base image from AWS ECR Public: Docker Hub rate-limits the GitHub runner IPs.
+FROM public.ecr.aws/docker/library/python:3.13-slim
 
 WORKDIR /app
 
