@@ -76,6 +76,8 @@ Money = Annotated[
 """An exact EGP amount: Decimal in the code, a two-decimal string on the wire."""
 
 PositiveMoney = Annotated[Money, Field(gt=0)]
+NonNegativeMoney = Annotated[Money, Field(ge=0)]
+"""Zero is a real amount: a promoted payment has a 0.00 fee."""
 
 
 # --- accounts ---------------------------------------------------------------

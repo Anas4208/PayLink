@@ -48,3 +48,20 @@ def test_a_fee_with_three_decimals_is_400(client):
 
 def test_a_missing_fee_is_400(client):
     assert client.get(URL).status_code == 400
+
+
+def test_a_negative_fee_is_refused(client):
+    """A negative fee earns a negative commission, which is not a number to return."""
+    response = client.get(URL, params={"fee": "-1.00"})
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_request"
+
+
+def test_a_promoted_zero_fee_is_still_answerable(client):
+    """0.00 is a real fee - a promotion makes one - so it is not refused."""
+    response = client.get(URL, params={"fee": "0.00"})
+
+    assert response.status_code == 200
+    assert response.json()["fee"] == "0.00"
+    assert response.json()["commission"] == "0.00"
