@@ -8,7 +8,7 @@ client sees the same answer whichever route it reached:
     404  no such payment, service or wallet   NotFoundError
     409  the request is understood and refused:
          insufficient funds, a blocked account, an illegal transition,
-         an idempotency key reused for a different body
+         an idempotency key reused for a different body, a code already taken
     500  our fault, not the client's:
          a fee rule that prices nothing (FeeRuleError), the database,
          a missing DATABASE_URL
@@ -31,6 +31,7 @@ from src.billers.interface import BillerTimeout, BillerUnavailable
 from src.core.db import DatabaseNotConfigured
 from src.core.errors import (
     AccountBlocked,
+    AlreadyExists,
     BillerNotConfigured,
     CoreError,
     DuplicateAccount,
@@ -57,6 +58,7 @@ CORE_ERRORS: dict[type[CoreError], tuple[int, str]] = {
     InsufficientFunds: (409, "insufficient_funds"),
     AccountBlocked: (409, "account_blocked"),
     DuplicateAccount: (409, "phone_taken"),
+    AlreadyExists: (409, "already_exists"),
     InvalidCredentials: (401, "invalid_credentials"),
     InvalidTransition: (409, "invalid_transition"),
     LimitExceeded: (409, "limit_exceeded"),

@@ -57,3 +57,12 @@ class BillerNotConfigured(CoreError):
     A configuration fault like a missing fee rule: nothing a customer sends can
     produce one, so it is not their mistake.
     """
+
+
+class AlreadyExists(CoreError):
+    """A row with that key is already there.
+
+    Separate from ValidationError because the request is well formed and the
+    answer is "that one is taken", which a client shows differently from "that
+    one is wrong".
+    """

@@ -33,6 +33,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from uuid import UUID
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from src.core import audit
+from src.core.errors import NotFoundError, ValidationError
 
 __all__ = [
     "AGENT_COMMISSION_RATE",
@@ -438,3 +445,121 @@ def fee_for_service(
 def commission_for(fee: Decimal) -> Decimal:
     """40% of the service fee, credited to the agent on completion (US-19)."""
     return round_money(_require_decimal(fee, "fee") * AGENT_COMMISSION_RATE)
+
+
+# --- writing a rule (US-24, FR-24) -------------------------------------------
+
+
+@dataclass(frozen=True)
+class FeeRuleSpec:
+    """A rule an admin wants written, before it is a row.
+
+    Deliberately the same shape as the request body and nothing more: the checks
+    are the ones FeeRule already makes, so a rule written here is priced by the
+    same code that prices a payment and cannot be a rule the engine would refuse
+    later at a customer's expense.
+    """
+
+    kind: str
+    params: Mapping[str, object]
+    promo_start: date | None = None
+    promo_end: date | None = None
+    effective_from: date | None = None
+
+
+@dataclass(frozen=True)
+class FeeRuleRow:
+    """One fee_rules row as it was written, with its id."""
+
+    id: UUID
+    service_id: UUID
+    kind: str
+    params: Mapping[str, object]
+    promo_start: date | None
+    promo_end: date | None
+    effective_from: date
+
+
+def validate_spec(spec: FeeRuleSpec) -> FeeRule:
+    """The rule this spec describes, or ValidationError saying why it cannot exist.
+
+    ``FeeRule.strategy`` is the one place that knows what a valid rule is: the
+    params of each kind, and that a promotion must end. Running it here means an
+    admin hears about a broken rule now, as a 400, instead of a customer hearing
+    about it as a failed payment later.
+    """
+    rule = FeeRule(
+        kind=spec.kind.strip().upper(),
+        params=spec.params,
+        promo_start=spec.promo_start,
+        promo_end=spec.promo_end,
+        effective_from=spec.effective_from,
+    )
+    try:
+        rule.strategy()
+    except FeeRuleError as error:
+        raise ValidationError(str(error)) from error
+    return rule
+
+
+def create_rule(
+    conn: psycopg.Connection,
+    *,
+    service_id: UUID,
+    spec: FeeRuleSpec,
+    actor: audit.Actor,
+    reason: str | None = None,
+) -> FeeRuleRow:
+    """Write one fee_rules row, and the audit row that records who wrote it.
+
+    Raises ValidationError for a rule the engine would refuse, NotFoundError for
+    a service that does not exist. Inside the caller's transaction: a rule and the
+    service it prices are written together or not at all.
+    """
+    rule = validate_spec(spec)
+    found = conn.execute(
+        "SELECT 1 FROM biller_services WHERE id = %s", (service_id,)
+    ).fetchone()
+    if found is None:
+        raise NotFoundError(f"no service {service_id}")
+    row = conn.execute(
+        """
+        INSERT INTO fee_rules (service_id, kind, params, promo_start, promo_end, effective_from)
+        VALUES (%s, %s, %s, %s, %s, coalesce(%s, CURRENT_DATE))
+        RETURNING id, service_id, kind, params, promo_start, promo_end, effective_from
+        """,
+        (
+            service_id,
+            rule.kind,
+            Jsonb(dict(rule.params)),
+            rule.promo_start,
+            rule.promo_end,
+            rule.effective_from,
+        ),
+    ).fetchone()
+    written = FeeRuleRow(
+        id=row[0],
+        service_id=row[1],
+        kind=row[2],
+        params=row[3],
+        promo_start=row[4],
+        promo_end=row[5],
+        effective_from=row[6],
+    )
+    audit.record(
+        conn,
+        actor=actor,
+        action="FEE_RULE_CREATED",
+        entity_type="FEE_RULE",
+        entity_id=written.id,
+        after={
+            "service_id": str(written.service_id),
+            "kind": written.kind,
+            "params": dict(written.params),
+            "promo_start": None if written.promo_start is None else written.promo_start.isoformat(),
+            "promo_end": None if written.promo_end is None else written.promo_end.isoformat(),
+            "effective_from": written.effective_from.isoformat(),
+        },
+        reason=reason,
+    )
+    return written

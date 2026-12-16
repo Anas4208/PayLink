@@ -172,14 +172,14 @@ def test_editing_a_biller_that_does_not_exist_is_404(client):
 
 def test_an_admin_disables_a_biller_and_it_leaves_the_catalogue(conn, seeded, client):
     response = client.post(
-        f"{BILLERS}/AQUACO/disable",
-        json={"actor_id": "admin.one@paylink.test", "reason": "AquaCo outage"},
+        f"{BILLERS}/ELECTROCO/disable",
+        json={"actor_id": "admin.one@paylink.test", "reason": "ElectroCo outage"},
     )
 
     assert response.status_code == 200, response.text
     assert response.json()["active"] is False
-    assert "AQUACO" not in {b["code"] for b in client.get("/billers").json()}
-    assert audit_rows(client, action="BILLER_DISABLED")[0]["reason"] == "AquaCo outage"
+    assert "ELECTROCO" not in {b["code"] for b in client.get("/billers").json()}
+    assert audit_rows(client, action="BILLER_DISABLED")[0]["reason"] == "ElectroCo outage"
 
 
 # --- services ---------------------------------------------------------------
@@ -271,7 +271,14 @@ def test_an_admin_disables_a_service_and_it_leaves_the_catalogue(conn, seeded, c
 
 
 def test_an_admin_writes_a_fee_rule_and_the_next_quote_is_priced_by_it(conn, seeded, client):
-    """US-24: a changed fee applies to new payments, and the old ones keep theirs."""
+    """US-24: a changed fee applies to new payments, and the old ones keep theirs.
+
+    The seeded rule is dated today by the fixture, and the engine charges the
+    lower of two rules that start on the same day (0002's anomaly), so the test
+    dates it to yesterday first: a fee changed today supersedes a rule that
+    started before today. That is the shape US-24 describes.
+    """
+    conn.execute("UPDATE fee_rules SET effective_from = CURRENT_DATE - 1")
     before = client.post(
         "/payments/quote",
         json={"service_id": str(seeded.electroco_service_id), "amount": "250.00"},
@@ -368,7 +375,7 @@ def test_a_level_that_does_not_exist_is_404(client):
 
 def test_the_audit_log_can_be_read_and_not_written_over_http(conn, seeded, client):
     """US-25: an auditor can read the record; nothing in the API can change it."""
-    client.post(f"{BILLERS}/AQUACO/disable", json={"actor_id": "admin.one@paylink.test"})
+    client.post(f"{BILLERS}/ELECTROCO/disable", json={"actor_id": "admin.one@paylink.test"})
 
     rows = audit_rows(client)
     assert rows

@@ -13,8 +13,10 @@ No session state lives here. ``authenticate`` checks the password and returns th
 customer; what a caller then sends to prove who it is belongs to the HTTP layer,
 which has no token scheme yet (docs/api-gaps.md).
 
-A level change is written to the row and logged. There is no audit table to write
-it to, so an operator reading the log is the record (docs/api-gaps.md, gap 11).
+A level change is written to the row, logged, and recorded in the audit log: it
+is an admin action (US-02), and FR-25 wants every one of those with who, when and
+why. The actor is the id the request claimed, because nothing authenticates a
+caller yet (docs/api-gaps.md, gap 1), and the audit row says so.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
+from src.core import audit
 from src.core.errors import (
     DuplicateAccount,
     InvalidCredentials,
@@ -165,21 +168,40 @@ def set_level(
     level: VerificationLevel,
     *,
     reason: str | None = None,
+    actor: audit.Actor | None = None,
 ) -> Customer:
     """Raise or lower a customer's verification level.
 
     Idempotent: setting the level a customer already has returns the row
-    unchanged. Raises NotFoundError for a customer that does not exist.
+    unchanged, and writes no audit row, because nothing changed and a log full of
+    "set it to what it already was" hides the changes that mattered. Raises
+    NotFoundError for a customer that does not exist.
     """
+    wanted = VerificationLevel(level)
     with conn.transaction():
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
+                "SELECT level FROM customers WHERE id = %s FOR UPDATE", (customer_id,)
+            )
+            before = cursor.fetchone()
+            if before is None:
+                raise NotFoundError(f"no customer {customer_id}")
+            cursor.execute(
                 f"UPDATE customers SET level = %s WHERE id = %s RETURNING {CUSTOMER_COLUMNS}",
-                (VerificationLevel(level).value, customer_id),
+                (wanted.value, customer_id),
             )
             row = cursor.fetchone()
-    if row is None:
-        raise NotFoundError(f"no customer {customer_id}")
+        if before["level"] != row["level"]:
+            audit.record(
+                conn,
+                actor=actor or audit.Actor.system("set-level"),
+                action="CUSTOMER_LEVEL_UPDATED",
+                entity_type="CUSTOMER",
+                entity_id=customer_id,
+                before={"level": before["level"]},
+                after={"level": row["level"]},
+                reason=reason,
+            )
     logger.info(
         "customer %s is now %s (%s)", customer_id, row["level"], reason or "no reason given"
     )

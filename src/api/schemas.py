@@ -12,7 +12,7 @@ call, and what it is allowed to do, belongs to the routers.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -139,6 +139,14 @@ class LevelIn(BaseModel):
 
     level: Literal["BASIC", "VERIFIED"]
     reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+    actor_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "Who is making the change, as the caller states it. Recorded on the "
+            "audit row; not authenticated (gap 1)."
+        ),
+    )
 
 
 # --- payments ---------------------------------------------------------------
@@ -443,3 +451,172 @@ class DeliveryOut(BaseModel):
     reference: str | None
     body: str
     at: datetime
+
+
+# --- admin: the catalogue, the fees and the limits (FR-6, US-07, US-24) -----
+#
+# Every write below carries an `actor_id` because FR-25 wants the "who" on every
+# admin action. It is the id the caller says it is: there is no authentication
+# (docs/api-gaps.md, gap 1), and the audit row it produces records
+# `authenticated: false` rather than implying more than the API can prove.
+
+
+class AdminActionIn(BaseModel):
+    """Who asked for this change, and why. Every admin write extends this."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    actor_id: str = Field(
+        min_length=1,
+        max_length=200,
+        description=(
+            "Who is making the change, as the caller states it. Recorded on the "
+            "audit row; not authenticated (gap 1)."
+        ),
+    )
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+
+
+BILLER_CODE_PATTERN = r"^[A-Z][A-Z0-9_]{1,15}$"
+BillerProtocol = Literal["REST_JSON", "SOAP_XML", "REST_ASYNC", "FILE_CSV"]
+FeeRuleKind = Literal["FIXED", "PERCENTAGE_MIN", "TIERED"]
+
+
+class BillerIn(AdminActionIn):
+    """A biller an admin is adding (US-07)."""
+
+    code: str = Field(
+        pattern=BILLER_CODE_PATTERN,
+        description=(
+            "The code the adapters and the catalogue know it by: uppercase letters, "
+            "digits and underscores, for example ACME_UTILITIES."
+        ),
+    )
+    name: str = Field(min_length=1, max_length=100)
+    protocol: BillerProtocol
+
+
+class BillerPatchIn(AdminActionIn):
+    """A change to a biller. ``active`` is not here: disabling is its own action."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    protocol: BillerProtocol | None = None
+
+
+class DisableIn(AdminActionIn):
+    """Switching a biller or a service off. The reason is what an auditor reads."""
+
+
+class FeeRuleIn(BaseModel):
+    """One fee rule: the kind picks the shape of ``params`` (see 0001's comments)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: FeeRuleKind
+    params: dict
+    promo_start: date | None = None
+    promo_end: date | None = None
+    effective_from: date | None = None
+
+
+class FeeRuleCreateIn(FeeRuleIn):
+    """A fee rule an admin is writing, with who is writing it."""
+
+    actor_id: str = Field(min_length=1, max_length=200)
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+
+
+class ServiceIn(AdminActionIn):
+    """A service an admin is adding, with the fee rule that prices it.
+
+    The rule is not optional. A service with no rule refuses every payment to it
+    (0002 refuses to migrate on one, and the core refuses to price one), so a
+    service arrives priced or it does not arrive.
+    """
+
+    name: str = Field(min_length=1, max_length=100)
+    min_amount: PositiveMoney
+    max_amount: PositiveMoney
+    required_fields: list[dict] = Field(default_factory=list)
+    fee_rule: FeeRuleIn
+
+
+class ServicePatchIn(AdminActionIn):
+    """A change to a service's name, range or input fields."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    min_amount: Money | None = None
+    max_amount: Money | None = None
+    required_fields: list[dict] | None = None
+
+
+class LimitsIn(AdminActionIn):
+    """New limits for one verification level (US-24)."""
+
+    single_payment_limit: PositiveMoney
+    daily_limit: PositiveMoney
+
+
+class BillerAdminOut(BaseModel):
+    """A biller as an admin sees it, including the ones switched off."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    name: str
+    protocol: str
+    active: bool
+
+
+class ServiceAdminOut(BaseModel):
+    """A service as an admin sees it, including the ones switched off."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    biller_code: str
+    name: str
+    min_amount: Money
+    max_amount: Money
+    required_fields: list[dict] = Field(default_factory=list)
+    active: bool
+
+
+class FeeRuleOut(BaseModel):
+    """A fee rule as it was written."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    service_id: UUID
+    kind: str
+    params: dict
+    promo_start: date | None
+    promo_end: date | None
+    effective_from: date
+
+
+class LimitsOut(BaseModel):
+    """One level's two limits."""
+
+    level: str
+    single_payment_limit: Money
+    daily_limit: Money
+
+
+class AuditOut(BaseModel):
+    """One audit row: what happened, who claimed to do it, and why."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    at: datetime
+    actor_type: str
+    actor_id: str
+    authenticated: bool
+    action: str
+    entity_type: str
+    entity_id: str
+    before_state: dict | None
+    after_state: dict | None
+    reason: str | None

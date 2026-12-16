@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from src.api import errors
 from src.api.callbacks import router as callbacks_router
 from src.api.routers import (
+    admin,
     billers,
     customers,
     fees,
@@ -47,6 +48,7 @@ app.include_router(ops.router)
 app.include_router(wallets.router)
 app.include_router(fees.router)
 app.include_router(billers.router)
+app.include_router(admin.router)
 app.include_router(reconciliation.router)
 app.include_router(notifications.router)
 
