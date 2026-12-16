@@ -66,6 +66,19 @@ logger = logging.getLogger(__name__)
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
 
+# The unique index that makes one idempotency key one payment per customer. A
+# request that loses the race to insert it gets a UniqueViolation on this index,
+# which is a replay and not a database failure (see _insert_payment).
+IDEMPOTENCY_INDEX = "payments_idem_uk"
+
+
+class _ConcurrentReplay(Exception):
+    """Another request inserted this idempotency key first.
+
+    Raised by _insert_payment and caught in create_payment, which answers it with
+    the stored payment. It never leaves this module.
+    """
+
 # What a payment that nobody answered is marked with, so support can tell a biller
 # that was too slow from one that could not be reached at all.
 TIMEOUT_ERROR_CODE = "BILLER_TIMEOUT"
@@ -285,6 +298,9 @@ def _insert_payment(
                 )
                 return row["id"]
         except psycopg.errors.UniqueViolation as error:
+            if error.diag.constraint_name == IDEMPOTENCY_INDEX:
+                # A concurrent request with the same key won: a replay, not a fault.
+                raise _ConcurrentReplay from error
             if error.diag.constraint_name != "payments_reference_key":
                 raise
             logger.warning("payment reference %s was already taken; generating another", reference)
@@ -400,7 +416,26 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
         # refused here, so no row exists and no biller ever sees it.
         total = cmd.amount + fee
         limits.enforce(conn, customer_id=cmd.customer_id, amount=cmd.amount, total=total)
-        payment_id = _insert_payment(conn, cmd, fee, total)
+        try:
+            payment_id = _insert_payment(conn, cmd, fee, total)
+        except _ConcurrentReplay:
+            # Two requests with one key both got past the SELECT above and the
+            # other one inserted first. This request is the replay it would have
+            # been a moment later, so it answers with the stored payment: a
+            # retry on a slow network must never become a 5xx (US-11, NFR-1).
+            stored = _fetchone(
+                conn,
+                f"SELECT request_hash, {PAYMENT_COLUMNS} FROM payments "
+                "WHERE customer_id = %s AND idempotency_key = %s",
+                (cmd.customer_id, cmd.idempotency_key),
+            )
+            if stored is None:  # the winner rolled back: nothing to replay
+                raise
+            if stored["request_hash"] != cmd.request_hash:
+                raise IdempotencyConflict(
+                    "this idempotency key was already used for a different request"
+                ) from None
+            return CreateResult(payment=payment_from_row(stored), replayed=True)
         _transition(
             conn,
             _lock_payment(conn, payment_id),
