@@ -21,6 +21,8 @@ Two shapes worth knowing before reading:
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 from conftest import create_test_payment  # noqa: F401 - keeps the fixture imports honest
 from fastapi.testclient import TestClient
@@ -384,3 +386,49 @@ def test_the_audit_log_can_be_read_and_not_written_over_http(conn, seeded, clien
     assert client.delete(AUDIT).status_code == 405
     assert client.put(AUDIT, json={}).status_code == 405
     assert client.post(AUDIT, json={}).status_code == 405
+
+
+# --- a fee changed today applies today (US-24) ------------------------------
+#
+# US-24: "Given a changed fee value, When a new payment is made, Then the new fee
+# applies". The seeded rule is dated today as well, and the engine used to charge
+# the lower of two rules starting on the same day, so there was no value an admin
+# could write that changed today's price: a same-day rule lost to the lower
+# same-day rule, and a later-dated one was not in force yet.
+
+
+def test_a_fee_rule_written_today_changes_todays_quote(conn, seeded, client):
+    quote = {"service_id": str(seeded.electroco_service_id), "amount": "250.00"}
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "2.50"
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/fee-rules",
+        json={
+            "kind": "FIXED",
+            "params": {"fee": "5.00"},
+            "actor_id": "admin.one@paylink.test",
+            "reason": "ElectroCo raised its fee",
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "5.00"
+
+
+def test_a_rule_dated_tomorrow_still_leaves_todays_price_alone(conn, seeded, client):
+    """The other half of US-24: a rule that has not started yet is not in force."""
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    quote = {"service_id": str(seeded.electroco_service_id), "amount": "250.00"}
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/fee-rules",
+        json={
+            "kind": "FIXED",
+            "params": {"fee": "4.00"},
+            "effective_from": tomorrow,
+            "actor_id": "admin.one@paylink.test",
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "2.50"

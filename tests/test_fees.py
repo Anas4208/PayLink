@@ -16,10 +16,12 @@ Every expectation here comes from the spec, not from an implementation:
                                       PromotionFee implementations
 
 The selection section pins the precedence Anas settled on 13 Dec and revised at
-his second review: a promotion must have an end date, a promotion that covers
-the day wins first, then the later effective_from, then the lower fee, with an
-anomaly logged when that last comparison is what decides. fee_rules.service_id
-is NOT NULL, so a row prices one service and there is no all-services row.
+his second review, and again on 16 Dec for US-24: a promotion must have an end
+date, a promotion that covers the day wins first, then the later effective_from,
+then the row written last, and the lower fee only when two rows were written at
+the same instant, with an anomaly logged when that last comparison is what
+decides. fee_rules.service_id is NOT NULL, so a row prices one service and there
+is no all-services row.
 
 The engine is pure: a fee_rules row and an amount in, money out. It reads no
 database, calls no biller, and the date it judges a promotion against is passed
@@ -30,7 +32,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -609,3 +611,38 @@ def test_the_lookup_refuses_a_service_with_no_rule():
             amount=money("350.00"),
             today=DAY,
         )
+
+
+# --- a rule written later in the day is the later decision (US-24) ----------
+# Two rules for one service can start on the same day - the seeded one and the
+# one an admin writes today - and then the row written last is the one that
+# applies. Only rows written at the same instant fall through to the lower fee.
+
+
+def test_the_rule_written_last_decides_a_tie_on_the_start_date():
+    seeded = FeeRule(
+        kind="FIXED",
+        params={"fee": "2.50"},
+        service_id=ELECTROCO_SERVICE,
+        effective_from=DAY,
+        created_at=datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc),
+    )
+    changed = FeeRule(
+        kind="FIXED",
+        params={"fee": "5.00"},
+        service_id=ELECTROCO_SERVICE,
+        effective_from=DAY,
+        created_at=datetime(2026, 12, 13, 11, 30, tzinfo=timezone.utc),
+    )
+
+    assert choose([seeded, changed]) is changed
+    assert choose([changed, seeded]) is changed
+
+
+def test_a_row_with_no_created_at_falls_back_to_the_lower_fee(caplog):
+    """Rows that predate created_at, or arrive as data, are settled as before."""
+    dear = table_rule("4.00", effective_from=DAY)
+    cheap = table_rule("2.50", effective_from=DAY)
+    with caplog.at_level(logging.WARNING, logger="src.core.fees"):
+        assert choose([dear, cheap]) is cheap
+    assert "anomaly" in caplog.text
