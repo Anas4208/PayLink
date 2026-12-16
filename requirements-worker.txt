@@ -8,3 +8,4 @@
 # pika is the AMQP 0-9-1 client for RabbitMQ.
 psycopg[binary]
 pika
+httpx
