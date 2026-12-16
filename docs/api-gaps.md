@@ -140,12 +140,23 @@ for Verified, read from `customers.level`) and a velocity rule (more than five
 payments in 60 s blocks for ten minutes, which needs a column or a query over
 `payments`).
 
-### Gap 8: no audit log for admin actions (US-25)
+### Gap 8: no audit log for admin actions (US-25) - closed for money, open for identity
 
-`payment_events` records payment state changes. Nothing records who changed a
-customer's level, approved a refund or ran a reconciliation pass; `set_level`
-writes a log line and its docstring says so. This follows from gap 1: there is no
-"who" to record until callers are authenticated.
+`payment_events` records payment state changes, and it has no place for who
+asked. Closed for money movements: `db/migrations/0004_audit_log.sql` adds
+`audit_log` and `src/core/audit.py` writes one row per ledger entry, in the same
+transaction as the entry. Because every ledger row in the system is written by
+one function (`payments._ledger_entry`), NFR-5's "100% of money movements have an
+audit record" is a property of the code rather than of remembering to call the
+log. The table refuses `UPDATE` and `DELETE`, so a record cannot be rewritten
+through the API or around it, and an audit write that fails fails the movement
+with it: money that cannot be recorded does not move.
+
+What remains open is the "who" that gap 1 describes. The actor on a row is the
+id a request body claimed, and `authenticated` is false on every row written
+today. The column exists so that the day a token scheme lands, a proven actor and
+a claimed one are distinguishable without rewriting the log, and so that no row
+written before then can be mistaken for a proven one.
 
 ### Gap 9: a quirk in the core's first event, rendered as it is
 
