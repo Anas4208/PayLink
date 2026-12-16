@@ -18,6 +18,19 @@ services:
       # the notifications service consumes it. Unset means the message stays
       # inside this container, which is why Compose always sets it.
       PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
+      # Read by src/billers/registry.py. What a mock biller knows - the payment
+      # it took and the answer it will give later - lives in this directory, and
+      # the reconciliation worker mounts the same one: the API takes the payment
+      # and the worker runs the 1/5/15 minute retry, so the second process has to
+      # find what the first one wrote.
+      PAYLINK_BILLER_STATE_DIR: /var/lib/paylink/billers
+      # Read by src/api/callback_delivery.py. The asynchronous billers' callbacks
+      # are posted to the app's own route at the app's own address in this
+      # container, which is what a real biller would do.
+      PAYLINK_CALLBACK_BASE_URL: http://127.0.0.1:8000
+
+    volumes:
+      - paylink-billers:/var/lib/paylink/billers
 
     depends_on:
       db:
@@ -112,6 +125,13 @@ services:
       PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
       PAYLINK_POLL_INTERVAL_SECONDS: ${PAYLINK_POLL_INTERVAL_SECONDS:-60}
       PAYLINK_POLL_LIMIT: ${PAYLINK_POLL_LIMIT:-100}
+      # The same directory the app writes: this is the process that re-queries a
+      # payment the biller left unanswered, and the answer comes from the state
+      # the app's request created.
+      PAYLINK_BILLER_STATE_DIR: /var/lib/paylink/billers
+
+    volumes:
+      - paylink-billers:/var/lib/paylink/billers
 
     depends_on:
       db:
@@ -143,3 +163,5 @@ services:
 volumes:
   paylink-db:
   paylink-broker:
+  # What the mock billers know, shared by the app and the reconciliation worker.
+  paylink-billers:

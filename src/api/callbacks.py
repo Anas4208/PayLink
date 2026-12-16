@@ -23,7 +23,11 @@ from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from src.billers.models import BillerOutcome, CallbackEvent
-from src.billers.topupnet import TopUpNetBiller
+from src.billers.topupnet import (
+    CALLBACK_SECRET_ENV,
+    CALLBACK_SIGNATURE_HEADER,
+    TopUpNetBiller,
+)
 from src.core.db import connect
 from src.core.errors import NotFoundError
 from src.core.payments import record_callback
@@ -31,8 +35,8 @@ from src.core.types import CallbackResult
 
 logger = logging.getLogger(__name__)
 
-SECRET_ENV = "PAYLINK_TOPUPNET_CALLBACK_SECRET"
-SIGNATURE_HEADER = "X-TopUpNet-Signature"
+SECRET_ENV = CALLBACK_SECRET_ENV
+SIGNATURE_HEADER = CALLBACK_SIGNATURE_HEADER
 REFERENCE_PATTERN = r"^PL[0-9A-F]{12}$"
 AMOUNT_PATTERN = r"^(0|[1-9][0-9]*)\.[0-9]{2}$"
 
@@ -124,6 +128,13 @@ async def topupnet_callback(request: Request) -> JSONResponse:
         return _answer(500, {"error": "unavailable"})
 
     if result.duplicate:
+        # The core wrote the audit row; the log line is for whoever is watching
+        # the container. A duplicate is answered 200 so the biller stops retrying.
+        logger.info(
+            "ignored a duplicate callback %s for %s: it was already processed",
+            event.event_id,
+            event.reference,
+        )
         return _answer(200, {"status": "duplicate"})
     if not result.applied:
         return _answer(200, {"status": "ignored", "reason": result.reason})
