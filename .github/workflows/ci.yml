@@ -121,6 +121,7 @@ jobs:
           python -m pytest
           --cov=src --cov=scripts
           --cov-report=term-missing
+          --cov-report=xml
           --cov-fail-under=70
           --junitxml=/tmp/pytest.xml
 
@@ -142,6 +143,33 @@ jobs:
           print(f"{len(cases)} tests ran, none skipped")
           PY
 
+      # The coverage number belongs where somebody reads the run, not only in a
+      # log they have to open and scroll: the run's own summary page gets the
+      # total and the same per-module table pytest printed. `if: always()` so a
+      # run that failed the 70% gate still shows what the coverage was.
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            printf '## Coverage\n\n'
+            printf 'Total: **%s** of lines covered (the gate is 70%%).\n\n' \
+              "$(python -m coverage report 2>/dev/null | awk '$1 == "TOTAL" { print $NF }')"
+            printf '```\n'
+            python -m coverage report -m
+            printf '```\n'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The data behind the table, so the number can be checked without re-running
+      # the suite. `if-no-files-found: error` because a missing coverage.xml means
+      # the coverage flags above did not take effect, which is worth failing on.
+      - name: Upload the coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: error
+
   docker:
     runs-on: ubuntu-latest
 
@@ -151,11 +179,68 @@ jobs:
       # Every runnable component has its own Dockerfile, so every one of them
       # has to build: a broken worker image is a stack that starts and never
       # delivers a notification.
+      #
+      # Each image gets two tags. The readable one (paylink) is what a person
+      # types locally; the commit one (paylink:<sha>) is what a rollback names.
+      # scripts/deploy.sh builds and records exactly these names in
+      # .deploy/live_sha, so the images this job proves build are the images a
+      # deploy would run, and the run says which commit they are.
       - name: Build the app image
-        run: docker build -t paylink .
+        run: docker build -t paylink -t "paylink:${GITHUB_SHA}" .
 
       - name: Build the notification worker image
-        run: docker build -f Dockerfile.notifications -t paylink-notifications .
+        run: docker build -f Dockerfile.notifications -t paylink-notifications -t "paylink-notifications:${GITHUB_SHA}" .
 
       - name: Build the reconciliation worker image
-        run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation .
+        run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation -t "paylink-reconciliation:${GITHUB_SHA}" .
+
+      - name: Show the tags this run built
+        run: |
+          docker image ls --format '{{.Repository}}:{{.Tag}}' \
+            | grep -E '^paylink(-notifications|-reconciliation)?:' \
+            | sort
+          docker image ls --format '{{.Repository}}:{{.Tag}}' \
+            | grep -qx "paylink:${GITHUB_SHA}"
+
+  # The deploy half of the pipeline: on main, and only once the tests and the
+  # image builds above have passed, bring the whole stack up on this machine,
+  # wait for the health check, and fail the run if the app does not answer UP.
+  #
+  # This runs scripts/deploy.sh rather than repeating its steps here. That is
+  # deliberate: the script is the one a person runs on a laptop, it is the one
+  # README documents, and it is the one that knows how to roll back. A second
+  # copy of the sequence in YAML would drift from it, and the copy would be the
+  # one nobody had tested.
+  deploy:
+    # main only. A push to a branch and a pull request run the tests and the
+    # builds and stop there: nothing is deployed from a commit nobody merged.
+    if: github.ref == 'refs/heads/main'
+    needs: [test, docker]
+    runs-on: ubuntu-latest
+    # A deploy that hangs must not hold a runner for hours. The script's own
+    # health timeout is 90 seconds; the rest is the image builds.
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # .deploy/live_sha is the commit a failed deploy rolls back to, and it
+          # is git-ignored local state. The default `clean: true` would delete
+          # it before the deploy starts, which on a runner that keeps its disk
+          # between runs would quietly remove the only rollback target there is.
+          clean: false
+
+      # The stack reads .env, and an empty PAYLINK_TOPUPNET_CALLBACK_SECRET makes
+      # the callback route refuse every callback with a 401. setup.sh creates it
+      # from .env.example with a generated secret, and checks the tools below.
+      - name: Prepare the local .env the stack reads
+        run: ./scripts/setup.sh
+
+      - name: Deploy the stack and wait for the health check
+        run: ./scripts/deploy.sh
+
+      # The rollback is not a paragraph in the README: this runs it. The proof
+      # deploys a commit that builds but cannot serve /health, and fails unless
+      # deploy.sh exited 1 and put the previous image back.
+      - name: Prove the rollback fires when a deploy does not come up healthy
+        run: ./scripts/rollback-proof.sh

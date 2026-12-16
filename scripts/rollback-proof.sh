@@ -52,8 +52,15 @@ live_sha() {
 }
 
 running_image() {
-	local cid
-	cid=$(docker compose "${COMPOSE_FILES[@]}" ps -q app)
+	local cid sha
+	# docker-compose.deploy.yml refuses to resolve without PAYLINK_SHA, and it
+	# resolves every command, not only `up`: `ps` needs it too, and a Compose
+	# call without it fails before it can print a container id. deploy.sh wraps
+	# its calls in a function that sets it; this asks for the image of the commit
+	# that is live, which is the one the check below expects to see.
+	sha=$(live_sha)
+	[ -n "$sha" ] || return 1
+	cid=$(PAYLINK_SHA=$sha docker compose "${COMPOSE_FILES[@]}" ps -q app)
 	[ -n "$cid" ] || return 1
 	docker inspect --format '{{.Config.Image}}' "$cid"
 }
