@@ -50,6 +50,7 @@ from src.billers.models import (
     PaymentRequest,
     PaymentResult,
 )
+from src.billers.state import BillerState, Book, MemoryBillerState, PaymentResults
 
 API_VERSION_ENV = "PAYLINK_ELECTROCO_API_VERSION"
 API_VERSIONS = ("v1", "v2")
@@ -152,11 +153,19 @@ class ElectroCoV2Endpoint:
         secret: str = DEV_SECRET,
         mode: str = "normal",
         slow_delay_seconds: float = 0.0,
+        accepted: Book | None = None,
     ) -> None:
         self.secret = secret
         self.mode = mode
         self.slow_delay_seconds = slow_delay_seconds
-        self.accepted: dict[str, str] = {}
+        # ElectroCo's own record of the payments it took. It lives in the shared
+        # biller state when an adapter supplies one, so a re-query answered by a
+        # later request still finds the payment (src/billers/state.py).
+        self.accepted = (
+            accepted
+            if accepted is not None
+            else Book(MemoryBillerState(), "electroco-v2-accepted")
+        )
         self.last_request: dict = {}
         self.last_reply: bytes = b""
 
@@ -169,8 +178,6 @@ class ElectroCoV2Endpoint:
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
     ) -> tuple[int, dict, bytes]:
         self.last_request = {"path": path, "headers": dict(headers), "body": body}
-        delay = self.slow_delay_seconds if self.mode == "slow" else 0.0
-        apply_latency("ElectroCo v2", delay, deadline_seconds)
 
         if headers.get(SIGNATURE_HEADER) != sign(self.secret, body):
             return self._reply(
@@ -185,6 +192,12 @@ class ElectroCoV2Endpoint:
             )
 
         payload = json.loads(body)
+        if path == "/v2/payments":
+            # The biller takes the payment when the request reaches it, and the
+            # answer is what takes time. A client that gives up at its deadline
+            # must still find the payment when it asks again (hard case 2).
+            self._take(payload)
+        self._wait(deadline_seconds)
         if path == "/v2/inquiry":
             meter = str(payload["meter"])
             return self._reply(
@@ -226,7 +239,6 @@ class ElectroCoV2Endpoint:
             )
         reference = str(payload["reference"])
         biller_reference = deterministic_reference("EL-", reference)
-        self.accepted[reference] = biller_reference
         return self._reply(
             200,
             {
@@ -260,6 +272,22 @@ class ElectroCoV2Endpoint:
                 "data": {"reference": reference, "biller_reference": biller_reference},
             },
         )
+
+    def _take(self, payload: dict) -> None:
+        """Write the payment down as taken, before the answer is given.
+
+        A refusal is not a payment: refuse mode takes nothing. Every other mode
+        does, including tamper, where the answer cannot be verified - the
+        payment was still taken, and that is exactly why its outcome is unknown.
+        """
+        if self.mode == "refuse":
+            return
+        reference = str(payload["reference"])
+        self.accepted[reference] = deterministic_reference("EL-", reference)
+
+    def _wait(self, deadline_seconds: float) -> None:
+        delay = self.slow_delay_seconds if self.mode == "slow" else 0.0
+        apply_latency("ElectroCo v2", delay, deadline_seconds)
 
     def _reply(self, status_code: int, envelope: dict) -> tuple[int, dict, bytes]:
         body = canonical_body(envelope)
@@ -311,6 +339,7 @@ class ElectroCoV2Biller(BillerInterface):
         slow_delay_seconds: float | None = None,
         secret: str | None = None,
         endpoint: ElectroCoV2Endpoint | None = None,
+        state: BillerState | None = None,
     ) -> None:
         self.mode = mode_from(mode, MODE_ENV, self.MODES)
         if slow_delay_seconds is None:
@@ -319,6 +348,7 @@ class ElectroCoV2Biller(BillerInterface):
         self.secret = (
             secret if secret is not None else os.environ.get(SECRET_ENV, DEV_SECRET)
         )
+        self.state = state if state is not None else MemoryBillerState()
         self.endpoint = (
             endpoint
             if endpoint is not None
@@ -326,9 +356,10 @@ class ElectroCoV2Biller(BillerInterface):
                 secret=self.secret,
                 mode=self.mode,
                 slow_delay_seconds=self.slow_delay_seconds,
+                accepted=Book(self.state, "electroco-v2-accepted"),
             )
         )
-        self._results: dict[str, PaymentResult] = {}
+        self._results = PaymentResults(self.state, "electroco-v2-results")
 
     def inquiry(
         self, request: BillRequest, *, deadline_seconds: float = DEFAULT_DEADLINE_SECONDS
@@ -378,7 +409,7 @@ class ElectroCoV2Biller(BillerInterface):
                 biller_reference=data.get("biller_reference"),
                 raw=_raw(),
             )
-            self._results[request.reference] = result
+            self._results.put(result)
             return result
         if status in ("REJECTED", "REFUSED"):
             # A definite answer: the payment was not taken, so the core may

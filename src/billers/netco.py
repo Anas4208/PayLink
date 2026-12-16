@@ -47,7 +47,15 @@ class NetCoBiller(BillerInterface):
     code = "NETCO"
     name = "NetCo"
 
-    def __init__(self, batch_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        batch_dir: str | Path | None = None,
+        state: object | None = None,
+    ) -> None:
+        # NetCo's memory is its batch files, which already outlive a request and
+        # are already shared by every process that can see the directory, so the
+        # shared biller state is accepted and not used. The registry hands every
+        # adapter the same keyword.
         self.batch_dir = Path(batch_dir or os.environ.get(BATCH_DIR_ENV, DEFAULT_BATCH_DIR))
 
     def inquiry(
