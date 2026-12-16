@@ -20,6 +20,7 @@ from src.billers.models import (
     PaymentRequest,
     PaymentResult,
 )
+from src.billers.state import BillerState, MemoryBillerState, PaymentResults
 
 MODE_ENV = "PAYLINK_AQUACO_MODE"
 BILL_BASE = Decimal("90.00")
@@ -32,9 +33,12 @@ class AquaCoBiller(BillerInterface):
     name = "AquaCo"
     MODES = ("normal", "refuse")
 
-    def __init__(self, mode: str | None = None) -> None:
+    def __init__(self, mode: str | None = None, state: BillerState | None = None) -> None:
         self.mode = mode_from(mode, MODE_ENV, self.MODES)
-        self._results: dict[str, PaymentResult] = {}
+        # The payment it took outlives this request: a re-query builds a new
+        # adapter and has to find the answer here (src/billers/state.py).
+        self.state = state if state is not None else MemoryBillerState()
+        self._results = PaymentResults(self.state, "aquaco-results")
 
     def inquiry(
         self, request: BillRequest, *, deadline_seconds: float = DEFAULT_DEADLINE_SECONDS
@@ -76,7 +80,7 @@ class AquaCoBiller(BillerInterface):
                 biller_reference=deterministic_reference("AQ-", request.reference),
                 raw={"protocol": "soap-xml"},
             )
-        self._results[request.reference] = result
+        self._results.put(result)
         return result
 
     def check_status(
