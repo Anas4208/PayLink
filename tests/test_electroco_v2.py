@@ -57,9 +57,12 @@ from src.billers import (
 from src.billers.electroco_v2 import (
     API_VERSION_ENV,
     SECRET_ENV,
+    SIGNATURE_HEADER,
     ElectroCoV2Biller,
     ElectroCoV2Endpoint,
+    canonical_body,
     from_piastres,
+    sign,
     to_piastres,
 )
 from src.core import payments
@@ -68,7 +71,6 @@ from src.core.types import NewPayment, PaymentState
 REPO = Path(__file__).resolve().parent.parent
 SECRET = "electroco-v2-test-secret"
 BLOCKED_CODE = "ELECTROCO_V2_METER_BLOCKED"
-SIGNATURE_HEADER = "X-ElectroCo-Signature"
 
 
 def payment(reference: str = "PAYLINK-0001", amount: str = "250.00") -> PaymentRequest:
@@ -196,16 +198,30 @@ def test_v2_a_refusal_is_a_definite_rejection_with_the_billers_code():
     assert result.biller_reference is None
 
 
-def test_v2_a_request_the_biller_cannot_verify_is_refused_not_accepted():
-    """Our secret does not match the biller's: the signed request is the gate."""
+def test_the_biller_refuses_a_request_it_cannot_verify():
+    """The signature is the gate: ElectroCo will not act on a body it cannot check."""
+    endpoint = ElectroCoV2Endpoint(secret=SECRET)
+    body = canonical_body({"meter": "EL-100010", "reference": "PAYLINK-0001"})
+
+    status_code, headers, reply = endpoint.handle(
+        "/v2/payments",
+        {SIGNATURE_HEADER: sign("not-the-billers-secret", body)},
+        body,
+    )
+
+    assert status_code == 401
+    assert json.loads(reply)["error"]["code"] == "ELECTROCO_V2_SIGNATURE_INVALID"
+    assert headers[SIGNATURE_HEADER] == signature_of(SECRET, reply)
+
+
+def test_v2_a_client_whose_secret_is_wrong_does_not_get_an_acceptance():
+    """It cannot verify the reply either, so the outcome is unknown, not accepted."""
     biller = ElectroCoV2Biller(
         secret="the-wrong-secret", endpoint=ElectroCoV2Endpoint(secret=SECRET)
     )
 
-    result = biller.pay(payment())
-
-    assert result.outcome is BillerOutcome.REJECTED
-    assert result.error_code == "ELECTROCO_V2_SIGNATURE_INVALID"
+    with pytest.raises(BillerUnavailable):
+        biller.pay(payment())
 
 
 def test_v2_an_answer_that_cannot_be_verified_is_not_an_acceptance():
@@ -362,13 +378,13 @@ def test_the_fee_rule_did_not_move(conn, seeded):
 
 def test_only_the_integration_and_one_registry_line_mention_v2():
     """The change request's evidence: the file list, from the source tree."""
-    mentions = {
+    touched = {
         path.relative_to(REPO).as_posix()
         for path in (REPO / "src").rglob("*.py")
-        if "electroco_v2" in path.read_text()
+        if "electroco_v2" in path.name or "electroco_v2" in path.read_text()
     }
 
-    assert mentions == {"src/billers/electroco_v2.py", "src/billers/registry.py"}
+    assert touched == {"src/billers/electroco_v2.py", "src/billers/registry.py"}
 
 
 def test_the_money_core_does_not_import_the_v2_adapter():
