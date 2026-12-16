@@ -59,6 +59,21 @@ class Customer:
 
 
 @dataclass(frozen=True)
+class Agent:
+    """One agents row, and the wallet its commission and cash top-ups live in.
+
+    The wallet id is carried because nothing else answers "where does this agent's
+    money sit": US-19 pays commission into it and US-05 takes cash out of it.
+    """
+
+    id: UUID
+    name: str
+    phone: str
+    active: bool
+    wallet_id: UUID
+
+
+@dataclass(frozen=True)
 class Payment:  # one row of payments, no joins
     id: UUID
     reference: str

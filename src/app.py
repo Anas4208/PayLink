@@ -11,6 +11,7 @@ from src.api import errors
 from src.api.callbacks import router as callbacks_router
 from src.api.routers import (
     admin,
+    agents,
     billers,
     customers,
     fees,
@@ -43,6 +44,7 @@ errors.install(app)
 
 app.include_router(callbacks_router)
 app.include_router(customers.router)
+app.include_router(agents.router)
 app.include_router(payments.router)
 app.include_router(ops.router)
 app.include_router(wallets.router)
