@@ -793,6 +793,21 @@ def record_callback(
             result = CallbackResult(
                 duplicate=True, payment=payment, applied=False, reason="duplicate"
             )
+            # Hard case 6: a duplicate is ignored, and being ignored is part of
+            # the record. Nothing about the payment moves; the audit log says the
+            # second delivery arrived and that it changed nothing.
+            audit.record(
+                conn,
+                actor=audit.SYSTEM,
+                action="CALLBACK_DUPLICATE",
+                entity_type="PAYMENT",
+                entity_id=payment.id if payment is not None else event.reference,
+                after={"biller": event.biller, "event_id": event.event_id},
+                reason=(
+                    f"{event.biller} delivered event {event.event_id} for "
+                    f"{event.reference} again; the first delivery already decided it"
+                ),
+            )
         elif payment is None:
             unknown = True
             result = _stored_not_applied(conn, callback_id, None, "unknown_reference")
