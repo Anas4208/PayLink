@@ -8,3 +8,7 @@ __pycache__/
 # Coverage output from pytest --cov, written by the test run.
 .coverage
 htmlcov/
+
+# Local deploy state: which commit is live, and the deploy and rollback history.
+# It describes this machine, not the repository, so it is never committed.
+.deploy/

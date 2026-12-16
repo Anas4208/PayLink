@@ -25,6 +25,63 @@ API docs (Swagger UI): http://localhost:8000/docs
 
 Stop and remove containers: `docker compose down` (add `-v` to also delete the database volume).
 
+That is the development loop. To deploy a commit and have it verify itself, with a rollback if it does not come up healthy, see [Deploy with a health check and a rollback](#deploy-with-a-health-check-and-a-rollback).
+
+## Deploy with a health check and a rollback
+
+Two commands from a clean clone:
+
+```
+git clone https://github.com/Anas4208/PayLink.git && cd PayLink
+./scripts/setup.sh
+./scripts/deploy.sh
+```
+
+`setup.sh` checks that git, Docker, `docker compose` (2.17 or newer, for `up --wait`) and curl are here, and creates the git-ignored `.env` with a TopUpNet callback secret filled in, because an empty secret makes the callback route refuse every callback with a 401.
+
+`deploy.sh` builds the image for the commit at HEAD and tags it with that commit, `paylink:<sha>` and never `latest`. It starts the database, applies the migrations and the seeds, starts the stack on the new image, then polls `http://localhost:8000/health` until it answers `{"status":"UP"}` or the timeout expires. On a healthy answer it records the commit in `.deploy/live_sha` and exits 0.
+
+### What a deploy does
+
+1. Refuses to run on a dirty tree. The image is tagged with the commit, so it has to contain that commit and nothing else; a tag that lies is worse than no tag.
+2. Builds `paylink:<sha>`, labelled with the full commit.
+3. `docker compose up -d --wait db`, which returns only once `pg_isready` passes.
+4. Runs the `migrate` service on the new image (`python -m scripts.migrate up`, then `python -m scripts.seed`). A migration that fails stops the deploy before the app container is replaced.
+5. `docker compose up -d --no-build` on the new image, then checks that the running container really is `paylink:<sha>`: `/health` is the same in every version, so a healthy answer on its own does not say which image answered it.
+6. Polls `/health` every 2 seconds until it is UP or 90 seconds have passed.
+7. On UP, writes the commit to `.deploy/live_sha` and exits 0.
+
+### What rollback does
+
+If `/health` never reports UP within the timeout, or any step above fails, `deploy.sh`:
+
+1. prints the last 40 log lines from the app container that failed,
+2. puts back the image named in `.deploy/live_sha`, the last commit that passed a health check. That is a swap to the image already on the machine, byte for byte what ran before, not a rebuild from source that has moved on,
+3. polls `/health` again, and only says the rollback worked once the old version answers UP,
+4. exits 1. If the old version does not come up healthy either, it exits 2 and says the stack needs a person.
+
+On the first deploy on a machine there is no previous version, so there is nothing to roll back to: the script says that and exits 1 instead of claiming it recovered.
+
+Two things worth knowing:
+
+- Migrations are forward only (`scripts/migrate.py` has `up` and `status`, no `down`). A rollback restores the previous app image; it does not undo a migration. The migrations here add tables, columns and rows, so the previous image keeps working against the newer schema. A migration that drops or renames something needs its own forward fix before the old image can serve again.
+- `.deploy/live_sha` and `.deploy/history.log` are git-ignored local state. Do not delete `.deploy/live_sha` while the images it names are still what you want to go back to: `deploy.sh` refuses to deploy when the recorded image is missing, because it would have nothing to roll back to.
+
+Tuning:
+
+```
+PAYLINK_HEALTH_TIMEOUT=45 ./scripts/deploy.sh   # give up and roll back sooner
+PAYLINK_HEALTH_INTERVAL=1 ./scripts/deploy.sh   # poll twice as often
+```
+
+### Prove the rollback works
+
+```
+./scripts/rollback-proof.sh
+```
+
+It deploys the commit you are on, then creates a throwaway branch whose only change is the command the container starts in the `Dockerfile`: uvicorn pointed at a module that does not exist, so the image still builds and the container exits immediately. It deploys that commit and checks that `deploy.sh` rolled back by itself: exit 1, `paylink:<previous sha>` running again, `/health` UP. It then deletes the throwaway branch and its image and leaves the stack on the commit you started from. Nothing under `src/` is touched and nothing is committed on your branch. The whole run is also written to `.deploy/rollback-proof.log`.
+
 ## Database
 
 The schema is `db/migrations`, one plain SQL file per change, and `scripts/migrate.py` applies it. There is no manual step: Compose starts a one-shot `migrate` service that applies every pending file, and the `app` service waits for it to finish successfully, so `docker compose up --build` leaves a schema-ready database. The `db` service starts with the database, user and password the app expects.
