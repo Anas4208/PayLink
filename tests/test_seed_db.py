@@ -92,10 +92,13 @@ def test_the_seed_file_is_discovered_by_the_runner():
     # and refuses two files with one version, so this fails on a seed a deploy
     # would not pick up.
     seeds = discover()
+    # 0004 is the next version after the two seeds 0002 and 0003: the runner
+    # refuses two files with one version, so it cannot reuse a number.
     assert [seed.filename for seed in seeds] == [
         "0001_billers_services_and_fees.sql",
         "0002_platform_wallet.sql",
         "0003_service_required_fields.sql",
+        "0004_admin_user_for_refund_approval.sql",
     ]
 
 
