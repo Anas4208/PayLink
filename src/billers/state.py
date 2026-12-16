@@ -47,6 +47,10 @@ from src.billers.models import BillerOutcome, CallbackEvent, PaymentResult
 
 STATE_DIR_ENV = "PAYLINK_BILLER_STATE_DIR"
 
+#: What ``read_entry`` answers when the entry is not there. A stored value may be
+#: anything, including an empty dict, so absence needs a value of its own.
+MISSING: Any = object()
+
 
 class BillerState(ABC):
     """One biller's memory, addressable from any request in any process.
@@ -55,6 +59,11 @@ class BillerState(ABC):
     read-modify-write: two processes appending a callback at the same moment
     must not lose one, so an append is an ``update`` and never a read then a
     write.
+
+    ``read_entry`` and ``write_entry`` are the same two operations for one entry
+    of a value that is itself a dictionary of entries, which is what a book is.
+    The payment path uses them instead of ``read`` and ``write``: it wants one
+    payment's record, not the whole book, and it does this twice per payment.
     """
 
     #: Where this state lives. A store built for one directory is never reused
@@ -72,6 +81,20 @@ class BillerState(ABC):
     @abstractmethod
     def clear(self) -> None:
         """Forget everything. Tests call this between cases; nothing else does."""
+
+    @abstractmethod
+    def read_entry(self, key: str, entry: str) -> Any:
+        """One entry under one key, or ``MISSING``.
+
+        An implementation must answer this without copying the whole value: the
+        book this is used on grows by one entry per payment, and a whole-book
+        copy per payment is what capped the mock billers at about 17 payments a
+        second once a run had a few thousand of them.
+        """
+
+    @abstractmethod
+    def write_entry(self, key: str, entry: str, value: Any) -> None:
+        """Set one entry under one key, and leave the other entries alone."""
 
     def update(self, key: str, mutate: Callable[[dict[str, Any]], dict[str, Any] | None]) -> dict[str, Any]:
         """Read, change and write one key without another writer getting between."""
@@ -96,6 +119,20 @@ class MemoryBillerState(BillerState):
     def write(self, key: str, value: dict[str, Any]) -> None:
         with self._lock:
             self._data[key] = copy.deepcopy(value)
+
+    def read_entry(self, key: str, entry: str) -> Any:
+        with self._lock:
+            stored = self._data.get(key)
+            if stored is None or entry not in stored:
+                return MISSING
+            return copy.deepcopy(stored[entry])
+
+    def write_entry(self, key: str, entry: str, value: Any) -> None:
+        with self._lock:
+            stored = self._data.get(key)
+            if stored is None:
+                stored = self._data[key] = {}
+            stored[entry] = copy.deepcopy(value)
 
     def update(self, key: str, mutate: Callable[[dict[str, Any]], dict[str, Any] | None]) -> dict[str, Any]:
         with self._lock:
@@ -137,6 +174,15 @@ class FileBillerState(BillerState):
         temporary.write_text(json.dumps(value, default=str), encoding="utf-8")
         os.replace(temporary, path)
 
+    def read_entry(self, key: str, entry: str) -> Any:
+        stored = self.read(key)
+        return stored[entry] if entry in stored else MISSING
+
+    def write_entry(self, key: str, entry: str, value: Any) -> None:
+        # One file per key, so one entry means rewriting that file: an update,
+        # which holds the directory lock and cannot lose another process's entry.
+        self.update(key, lambda data: {**data, entry: value})
+
     def update(self, key: str, mutate: Callable[[dict[str, Any]], dict[str, Any] | None]) -> dict[str, Any]:
         with self._exclusive():
             value = self.read(key)
@@ -171,26 +217,33 @@ def _safe_name(key: str) -> str:
 
 
 class Book:
-    """A dictionary of JSON values kept in one biller state under one key."""
+    """A dictionary of JSON values kept in one biller state under one key.
+
+    A book is a name for a group of entries, not one growing document: reading
+    or writing one entry costs the same whether the book holds one payment or
+    ten thousand. One payment reads its own record and writes it back, and it
+    used to copy every other payment's record to do either.
+    """
 
     def __init__(self, state: BillerState, name: str) -> None:
         self.state = state
         self.key = name
 
     def get(self, key: str, default: Any = None) -> Any:
-        return self.state.read(self.key).get(key, default)
+        stored = self.state.read_entry(self.key, key)
+        return default if stored is MISSING else stored
 
     def __getitem__(self, key: str) -> Any:
-        try:
-            return self.state.read(self.key)[key]
-        except KeyError:
-            raise KeyError(key) from None
+        stored = self.state.read_entry(self.key, key)
+        if stored is MISSING:
+            raise KeyError(key)
+        return stored
 
     def __setitem__(self, key: str, value: Any) -> None:
-        self.state.update(self.key, lambda data: {**data, key: value})
+        self.state.write_entry(self.key, key, value)
 
     def __contains__(self, key: object) -> bool:
-        return key in self.state.read(self.key)
+        return isinstance(key, str) and self.state.read_entry(self.key, key) is not MISSING
 
     def __len__(self) -> int:
         return len(self.state.read(self.key))
