@@ -45,6 +45,31 @@ def test_register_answers_201_with_a_basic_customer(wired, conn, client):
     ).fetchone()[0] == 1
 
 
+def test_a_fresh_registration_writes_one_customer_and_one_wallet(wired, conn, client):
+    response = client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
+
+    assert response.status_code == 201
+    assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM wallets").fetchone()[0] == 1
+
+
+def test_a_replayed_registration_answers_201_with_the_same_account(wired, conn, client):
+    """The same registration arriving twice is the same person, not a taken number.
+
+    A client that sends the request again after losing the answer, or a form
+    submitted twice, must not be told that its own brand new account belongs to
+    somebody else. It gets the account back, and the database still holds one
+    customer and one wallet.
+    """
+    first = client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
+    again = client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
+
+    assert again.status_code == 201
+    assert again.json()["id"] == first.json()["id"]
+    assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM wallets").fetchone()[0] == 1
+
+
 def test_registering_the_same_phone_twice_is_409(wired, conn, client):
     client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
 

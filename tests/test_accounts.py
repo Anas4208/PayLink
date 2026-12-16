@@ -7,10 +7,18 @@ level change is written where the payment path will read it.
 
 from __future__ import annotations
 
+import psycopg
 import pytest
 from conftest import Seeded
 
-from src.core.accounts import authenticate, register, set_level, verify_password
+from src.core import accounts
+from src.core.accounts import (
+    authenticate,
+    register,
+    register_or_sign_in,
+    set_level,
+    verify_password,
+)
 from src.core.errors import (
     DuplicateAccount,
     InvalidCredentials,
@@ -107,3 +115,42 @@ def test_set_level_to_the_same_level_changes_nothing(conn, seeded: Seeded):
 def test_set_level_on_an_unknown_customer_is_not_found(conn, seeded: Seeded):
     with pytest.raises(NotFoundError):
         set_level(conn, seeded.agent_id, VerificationLevel.VERIFIED)
+
+
+def test_register_or_sign_in_returns_the_account_the_first_copy_made(conn):
+    """A registration that arrives twice is one account, not a refusal."""
+    first = register_or_sign_in(conn, phone=PHONE, password=PASSWORD)
+    again = register_or_sign_in(conn, phone=PHONE, password=PASSWORD)
+
+    assert again.id == first.id
+    assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM wallets").fetchone()[0] == 1
+
+
+def test_register_or_sign_in_refuses_another_password_for_the_same_phone(conn):
+    """The password is what separates "my own second copy" from "someone else"."""
+    register_or_sign_in(conn, phone=PHONE, password=PASSWORD)
+
+    with pytest.raises(DuplicateAccount):
+        register_or_sign_in(conn, phone=PHONE, password="another-password")
+    assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 1
+
+
+def test_a_wallet_that_cannot_be_written_takes_the_customer_row_with_it(conn, monkeypatch):
+    """One savepoint for both rows: no customer without the wallet it is paid into.
+
+    A wallet collision is not a taken phone number either, so it is raised as
+    itself instead of being reported as DuplicateAccount.
+    """
+
+    def refuse(cursor, customer_id):
+        raise psycopg.errors.UniqueViolation(
+            'duplicate key value violates unique constraint "wallets_owner_uk"'
+        )
+
+    monkeypatch.setattr(accounts, "_open_wallet", refuse)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        register(conn, phone=PHONE, password=PASSWORD)
+
+    assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 0

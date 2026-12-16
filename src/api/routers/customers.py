@@ -19,7 +19,7 @@ from fastapi import APIRouter
 from src.api.deps import Connection
 from src.api.schemas import CustomerOut, LevelIn, RegisterIn, SessionOut, SignInIn
 from src.core import audit
-from src.core.accounts import authenticate, register, set_level
+from src.core.accounts import authenticate, register_or_sign_in, set_level
 from src.core.types import VerificationLevel
 
 router = APIRouter(tags=["accounts"])
@@ -29,9 +29,15 @@ router = APIRouter(tags=["accounts"])
 def create_customer(
     payload: RegisterIn, conn: psycopg.Connection = Connection
 ) -> CustomerOut:
-    """Register a customer at the basic level, with an empty wallet (US-01)."""
+    """Register a customer at the basic level, with an empty wallet (US-01).
+
+    A registration that arrives a second time with the same password is the same
+    person asking for the account the first copy already created, so it answers
+    201 with that account instead of a 409 that reads as "somebody else has your
+    number". A different password for the same phone is still 409 phone_taken.
+    """
     return CustomerOut.model_validate(
-        register(conn, phone=payload.phone, password=payload.password)
+        register_or_sign_in(conn, phone=payload.phone, password=payload.password)
     )
 
 

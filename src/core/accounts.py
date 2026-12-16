@@ -53,6 +53,12 @@ PASSWORD_SCHEME = "scrypt"
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 256  # scrypt has no limit, but a request body should
 
+# The unique index on customers.phone, from db/migrations/0001_money_core.sql.
+# It is named here so the check below says what it means: this collision, and no
+# other, is a phone number that is taken. wallets has a unique constraint of its
+# own (wallets_owner_uk), and a collision there is our bug, not a taken number.
+PHONE_UNIQUE_CONSTRAINT = "customers_phone_key"
+
 
 def customer_from_row(row: dict) -> Customer:
     return Customer(
@@ -111,6 +117,19 @@ def _require_password(password: str) -> None:
         )
 
 
+def _open_wallet(cursor: psycopg.Cursor, customer_id: UUID) -> None:
+    """The empty wallet a new account is paid into.
+
+    Called inside the same savepoint as the customers row: the account and the
+    wallet that belongs to it are written together or not at all, so a fault in
+    either leaves no customer that has nowhere to be paid into.
+    """
+    cursor.execute(
+        "INSERT INTO wallets (owner_type, owner_id) VALUES ('CUSTOMER', %s)",
+        (customer_id,),
+    )
+
+
 def register(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:
     """One customer at BASIC, with the empty wallet a top-up needs.
 
@@ -118,6 +137,12 @@ def register(conn: psycopg.Connection, *, phone: str, password: str) -> Customer
     for a phone number that is already registered. A duplicate is caught on the
     unique index rather than by a prior SELECT, so two registrations racing for
     one number cannot both win.
+
+    Both rows are written inside one savepoint, and only a collision on the
+    phone number is reported as DuplicateAccount. Any other database refusal is
+    raised as itself: a wallet that could not be written is our fault, and
+    telling the caller their number is taken would send them looking for a
+    problem in the one place it is not.
     """
     _require_password(password)
     with conn.transaction():
@@ -131,15 +156,39 @@ def register(conn: psycopg.Connection, *, phone: str, password: str) -> Customer
                         (phone, hash_password(password), VerificationLevel.BASIC.value),
                     )
                     row = cursor.fetchone()
+                    _open_wallet(cursor, row["id"])
         except psycopg.errors.UniqueViolation as error:
-            if error.diag.constraint_name != "customers_phone_key":
+            if error.diag.constraint_name != PHONE_UNIQUE_CONSTRAINT:
                 raise
             raise DuplicateAccount("this phone number is already registered") from error
-        conn.execute(
-            "INSERT INTO wallets (owner_type, owner_id) VALUES ('CUSTOMER', %s)",
-            (row["id"],),
-        )
     return customer_from_row(row)
+
+
+def register_or_sign_in(
+    conn: psycopg.Connection, *, phone: str, password: str
+) -> Customer:
+    """Register a customer, or hand back the account an earlier copy of the same
+    registration already made.
+
+    A registration can arrive twice: a client that sent it again after the
+    answer was lost, a form submitted twice, a terminal that echoed a command.
+    The second copy has nothing left to do, and refusing it with "this phone
+    number is already registered" tells the person their own new account belongs
+    to somebody else.
+
+    So when the password proves the number is theirs, the answer is the account
+    that is already there. A password that does not match is somebody else's
+    number, and that still raises DuplicateAccount.
+    """
+    try:
+        return register(conn, phone=phone, password=password)
+    except DuplicateAccount:
+        try:
+            return authenticate(conn, phone=phone, password=password)
+        except InvalidCredentials as error:
+            raise DuplicateAccount(
+                "this phone number is already registered"
+            ) from error
 
 
 def authenticate(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:
