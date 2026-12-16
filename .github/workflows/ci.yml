@@ -194,13 +194,31 @@ jobs:
       - name: Build the reconciliation worker image
         run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation -t "paylink-reconciliation:${GITHUB_SHA}" .
 
+      # The four mock billers are runnable components like the workers: a
+      # Dockerfile each, a compose service each. They build here too, because an
+      # image that does not build is a `docker compose up` that stops before it
+      # ever pays a bill.
+      - name: Build the ElectroCo biller image
+        run: docker build -f Dockerfile.electroco -t paylink-electroco -t "paylink-electroco:${GITHUB_SHA}" .
+
+      - name: Build the AquaCo biller image
+        run: docker build -f Dockerfile.aquaco -t paylink-aquaco -t "paylink-aquaco:${GITHUB_SHA}" .
+
+      - name: Build the TopUpNet biller image
+        run: docker build -f Dockerfile.topupnet -t paylink-topupnet -t "paylink-topupnet:${GITHUB_SHA}" .
+
+      - name: Build the NetCo biller image
+        run: docker build -f Dockerfile.netco -t paylink-netco -t "paylink-netco:${GITHUB_SHA}" .
+
       - name: Show the tags this run built
         run: |
           docker image ls --format '{{.Repository}}:{{.Tag}}' \
-            | grep -E '^paylink(-notifications|-reconciliation)?:' \
+            | grep -E '^paylink(-notifications|-reconciliation|-electroco|-aquaco|-topupnet|-netco)?:' \
             | sort
-          docker image ls --format '{{.Repository}}:{{.Tag}}' \
-            | grep -qx "paylink:${GITHUB_SHA}"
+          for name in paylink paylink-notifications paylink-reconciliation \
+            paylink-electroco paylink-aquaco paylink-topupnet paylink-netco; do
+            docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -qx "$name:${GITHUB_SHA}"
+          done
 
   # The deploy half of the pipeline: on main, and only once the tests and the
   # image builds above have passed, bring the whole stack up on this machine,
