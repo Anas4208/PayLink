@@ -1,0 +1,55 @@
+"""Which message a payment owes, and how to reach the customer it is for.
+
+*What* a customer is told is the Notifications module's decision and it lives in
+``src/notifications/templates.py``: ``notice_for`` picks the receipt, the
+"being processed" message or the refusal with the money back, and words it. The
+money core asks that same function (``payments._customer_notice``), so a payment
+cannot be described one way when it is paid and another way when a re-query is
+what settles it.
+
+What this module adds is the two lookups that question needs and the money core
+does for itself inside its own transaction: the customer's phone, and the name of
+the biller that took the payment. The callers here are the ones that are not the
+money core: the reconciliation worker when a pass settles a payment, and
+``scripts/poll.py`` when a cron job runs the same pass.
+"""
+
+from __future__ import annotations
+
+import psycopg
+
+from src.core.types import Payment
+from src.notifications.models import Message
+from src.notifications.templates import notice_for
+
+
+def customer_phone(conn: psycopg.Connection, customer_id) -> str:
+    """Where to send this customer's messages."""
+    row = conn.execute(
+        "SELECT phone FROM customers WHERE id = %s", (customer_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no customer {customer_id}")
+    return row[0]
+
+
+def biller_name(conn: psycopg.Connection, service_id) -> str:
+    """The provider's name as the customer knows it, for a message about its bill."""
+    row = conn.execute(
+        "SELECT b.name FROM biller_services s JOIN billers b ON b.id = s.biller_id "
+        "WHERE s.id = %s",
+        (service_id,),
+    ).fetchone()
+    return row[0] if row is not None else "your biller"
+
+
+def customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
+    """What this payment owes the customer, or nothing, in the module's words."""
+    return notice_for(
+        payment,
+        to=customer_phone(conn, payment.customer_id),
+        biller=biller_name(conn, payment.service_id),
+    )
+
+
+__all__ = ["biller_name", "customer_notice", "customer_phone"]

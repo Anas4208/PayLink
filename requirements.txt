@@ -4,4 +4,5 @@ pytest
 httpx
 pytest-cov
 psycopg[binary]
+pika
 ruff==0.17.6

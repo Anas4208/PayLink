@@ -1,0 +1,21 @@
+# The reconciliation worker: the re-query pass, run because the broker asked.
+#
+# Its own image and service, like the notification worker, and for the same
+# reason: it is a runnable component with no HTTP port. It needs more of the tree
+# than the notification worker does, because the pass calls the biller adapters,
+# so it copies src/ whole rather than listing modules.
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY requirements-worker.txt .
+
+RUN pip install --no-cache-dir -r requirements-worker.txt
+
+COPY src ./src
+COPY scripts/__init__.py ./scripts/__init__.py
+COPY scripts/reconciliation_worker.py ./scripts/reconciliation_worker.py
+
+ENV PYTHONUNBUFFERED=1
+
+CMD ["python", "-m", "scripts.reconciliation_worker"]

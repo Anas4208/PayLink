@@ -34,6 +34,11 @@ class Template(str, Enum):
 
 
 class DeliveryStatus(str, Enum):
+    # PENDING exists for the delivery record the worker writes down before it
+    # tries (src/notifications/store.py): a message with attempts still to come.
+    # A Delivery object, which is what happened to one message, is only ever SENT
+    # or UNDELIVERED - the two outcomes the brief names in section 2.6.
+    PENDING = "pending"
     SENT = "sent"
     UNDELIVERED = "undelivered"
 

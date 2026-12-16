@@ -425,6 +425,7 @@
       },
       "DeliveryStatus": {
         "enum": [
+          "pending",
           "sent",
           "undelivered"
         ],
