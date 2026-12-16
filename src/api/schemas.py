@@ -105,7 +105,16 @@ class CustomerOut(BaseModel):
     phone: str
     level: VerificationLevel
     blocked: bool
+    """Support has blocked this account until somebody unblocks it (FR-21)."""
+
     blocked_until: datetime | None
+    """A rule blocked this account until this moment, and it lifts by itself.
+
+    The velocity rule blocks an account for ten minutes (FR-19). The two columns
+    are separate because they end differently: this one passes, ``blocked`` stays
+    until a person clears it. A payment is refused while either is in force.
+    """
+
     created_at: datetime
     wallet_id: UUID
     """The wallet the money lives in, so register then top up needs no psql."""
@@ -530,6 +539,25 @@ class EnableIn(AdminActionIn):
 
     Its own body and its own route rather than ``active`` on a PATCH, so the audit
     log says which of the two happened - the same reason disabling is its own.
+    """
+
+
+class BlockIn(AdminActionIn):
+    """Support blocking a customer account (FR-21, US-23).
+
+    Blocking is indefinite until somebody unblocks it, which is what support's
+    block is for: an account under review stays stopped until a person says
+    otherwise. The timed block a customer can wait out is the velocity rule's,
+    and it is not something a caller sets here.
+    """
+
+
+class UnblockIn(AdminActionIn):
+    """Support letting a blocked account pay again (FR-21, US-23).
+
+    Its own route and its own body rather than ``blocked: false`` on a PATCH, so
+    the audit log says which of the two happened - the same reason disabling and
+    enabling a biller are separate routes.
     """
 
 

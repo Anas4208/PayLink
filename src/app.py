@@ -31,10 +31,10 @@ returned as a two-decimal string, never as a JSON float.
 
 Errors answer with `{"error": code, "detail": message}`: 400 for a request that
 is wrong, 404 for something that does not exist, 409 for a request that is
-understood and refused (insufficient funds, a blocked account, an illegal state
-change, an idempotency key reused for a different body), 500 for a configuration
-fault such as a fee rule that prices nothing, and 503/504 when a biller cannot be
-reached in time.
+understood and refused (insufficient funds, a blocked account, a payment over a
+limit or too fast to be allowed, an illegal state change, an idempotency key
+reused for a different body), 500 for a configuration fault such as a fee rule
+that prices nothing, and 503/504 when a biller cannot be reached in time.
 """
 
 

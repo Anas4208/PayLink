@@ -498,6 +498,36 @@
         "title": "BillerStatusOut",
         "type": "object"
       },
+      "BlockIn": {
+        "additionalProperties": false,
+        "description": "Support blocking a customer account (FR-21, US-23).\n\nBlocking is indefinite until somebody unblocks it, which is what support's\nblock is for: an account under review stays stopped until a person says\notherwise. The timed block a customer can wait out is the velocity rule's,\nand it is not something a caller sets here.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "BlockIn",
+        "type": "object"
+      },
       "ChannelKind": {
         "description": "The three channels the brief names (section 3.1): SMS, email and push.",
         "enum": [
@@ -2256,7 +2286,8 @@
         "enum": [
           "payment_processing",
           "payment_completed",
-          "payment_failed"
+          "payment_failed",
+          "payment_refused"
         ],
         "title": "Template",
         "type": "string"
@@ -2311,6 +2342,36 @@
           "amount"
         ],
         "title": "TopUpIn",
+        "type": "object"
+      },
+      "UnblockIn": {
+        "additionalProperties": false,
+        "description": "Support letting a blocked account pay again (FR-21, US-23).\n\nIts own route and its own body rather than ``blocked: false`` on a PATCH, so\nthe audit log says which of the two happened - the same reason disabling and\nenabling a biller are separate routes.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "UnblockIn",
         "type": "object"
       },
       "ValidationError": {
@@ -2412,7 +2473,7 @@
     }
   },
   "info": {
-    "description": "PayLink bills and wallets. Money is an exact decimal EGP amount, sent and\nreturned as a two-decimal string, never as a JSON float.\n\nErrors answer with `{\"error\": code, \"detail\": message}`: 400 for a request that\nis wrong, 404 for something that does not exist, 409 for a request that is\nunderstood and refused (insufficient funds, a blocked account, an illegal state\nchange, an idempotency key reused for a different body), 500 for a configuration\nfault such as a fee rule that prices nothing, and 503/504 when a biller cannot be\nreached in time.\n",
+    "description": "PayLink bills and wallets. Money is an exact decimal EGP amount, sent and\nreturned as a two-decimal string, never as a JSON float.\n\nErrors answer with `{\"error\": code, \"detail\": message}`: 400 for a request that\nis wrong, 404 for something that does not exist, 409 for a request that is\nunderstood and refused (insufficient funds, a blocked account, a payment over a\nlimit or too fast to be allowed, an illegal state change, an idempotency key\nreused for a different body), 500 for a configuration fault such as a fee rule\nthat prices nothing, and 503/504 when a biller cannot be reached in time.\n",
     "title": "PayLink API",
     "version": "1.0.0"
   },
@@ -3037,6 +3098,114 @@
           }
         },
         "summary": "Create Fee Rule",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/customers/{customer_id}/block": {
+      "post": {
+        "description": "Stop an account paying (FR-21, US-23).\n\nThe block is real: the payment path refuses the account (the first rule of\nthe fraud chain, src/core/fraud.py) until support unblocks it. The audit row\nnames who asked and why, and carries the block state before and after.\n\nAn account the velocity rule blocked can be unblocked here too, which is what\nsupport needs when a customer rings up: the rule's ten minutes is a default,\nnot a sentence.",
+        "operationId": "block_customer_admin_customers__customer_id__block_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Customer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Block Customer",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/customers/{customer_id}/unblock": {
+      "post": {
+        "description": "Let a blocked account pay again (FR-21, US-23).\n\nClears support's block and any timed block still running, so \"unblocked\"\nmeans the next payment goes through. Audited with the reason, like every\nother admin write here.",
+        "operationId": "unblock_customer_admin_customers__customer_id__unblock_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "customer_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Customer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnblockIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unblock Customer",
         "tags": [
           "admin"
         ]

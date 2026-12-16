@@ -317,3 +317,128 @@ def set_level(
         "customer %s is now %s (%s)", customer_id, row["level"], reason or "no reason given"
     )
     return customer_from_row(row)
+
+def _block_state(row: dict) -> dict:
+    """The two columns a block lives in, as an audit row keeps them.
+
+    Both are needed: ``blocked`` is support's switch and ``blocked_until`` is the
+    velocity rule's timed block, and a row that recorded only the flag would lose
+    when the account was due to pay again.
+    """
+    until = row["blocked_until"]
+    return {
+        "blocked": row["blocked"],
+        "blocked_until": None if until is None else until.isoformat(),
+    }
+
+
+def block_account(
+    conn: psycopg.Connection,
+    customer_id: UUID,
+    *,
+    for_seconds: int | None = None,
+    reason: str | None = None,
+    actor: audit.Actor | None = None,
+) -> Customer:
+    """Stop this account paying (FR-21, US-23), and record who did it and why.
+
+    ``for_seconds`` is how long the block lasts; None means until somebody
+    unblocks it, which is what support's block is. The two are separate columns
+    on purpose: an indefinite block sets ``blocked``, a timed one sets only
+    ``blocked_until``. Nothing sweeps the table, because a timed block has to
+    lift by itself - the payment path asks whether ``blocked_until`` is still in
+    the future, and a flag left switched on would keep the account shut long
+    after the ten minutes the brief allows. That is also how the velocity rule
+    blocks an account (src/core/fraud.py).
+
+    Idempotent in the same way ``set_level`` is: blocking an account that is
+    already blocked with the same end writes nothing and records nothing, because
+    a log full of "blocked it again" hides the blocks that mattered.
+
+    Raises NotFoundError for a customer that does not exist.
+    """
+    if for_seconds is not None and for_seconds <= 0:
+        raise ValidationError("a timed block needs a positive number of seconds")
+    with conn.transaction():
+        with conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"SELECT {CUSTOMER_COLUMNS} FROM customers WHERE id = %s FOR UPDATE",
+                (customer_id,),
+            )
+            before = cursor.fetchone()
+            if before is None:
+                raise NotFoundError(f"no customer {customer_id}")
+            cursor.execute(
+                "UPDATE customers SET "
+                "blocked = CASE WHEN %(seconds)s::int IS NULL THEN true "
+                "ELSE blocked END, "
+                "blocked_until = CASE WHEN %(seconds)s::int IS NULL THEN NULL "
+                "ELSE now() + make_interval(secs => %(seconds)s) END "
+                f"WHERE id = %(customer_id)s RETURNING {CUSTOMER_COLUMNS}",
+                {"seconds": for_seconds, "customer_id": customer_id},
+            )
+            row = cursor.fetchone()
+        if _block_state(before) != _block_state(row):
+            audit.record(
+                conn,
+                actor=actor or audit.Actor.system("block-account"),
+                action="CUSTOMER_BLOCKED",
+                entity_type="CUSTOMER",
+                entity_id=customer_id,
+                before=_block_state(before),
+                after=_block_state(row),
+                reason=reason,
+            )
+    logger.info(
+        "customer %s is blocked%s (%s)",
+        customer_id,
+        " until it is unblocked" if for_seconds is None else f" for {for_seconds}s",
+        reason or "no reason given",
+    )
+    return customer_from_row(row)
+
+
+def unblock_account(
+    conn: psycopg.Connection,
+    customer_id: UUID,
+    *,
+    reason: str | None = None,
+    actor: audit.Actor | None = None,
+) -> Customer:
+    """Let this account pay again, and record who said so and why (FR-21, US-23).
+
+    Clears both halves of the block: support's switch and any timed block still
+    running, because an "unblocked" account with a ten-minute block still ticking
+    is not what support asked for. Idempotent: unblocking an account that is not
+    blocked writes no audit row.
+
+    Raises NotFoundError for a customer that does not exist.
+    """
+    with conn.transaction():
+        with conn.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"SELECT {CUSTOMER_COLUMNS} FROM customers WHERE id = %s FOR UPDATE",
+                (customer_id,),
+            )
+            before = cursor.fetchone()
+            if before is None:
+                raise NotFoundError(f"no customer {customer_id}")
+            cursor.execute(
+                "UPDATE customers SET blocked = false, blocked_until = NULL "
+                f"WHERE id = %s RETURNING {CUSTOMER_COLUMNS}",
+                (customer_id,),
+            )
+            row = cursor.fetchone()
+        if _block_state(before) != _block_state(row):
+            audit.record(
+                conn,
+                actor=actor or audit.Actor.system("unblock-account"),
+                action="CUSTOMER_UNBLOCKED",
+                entity_type="CUSTOMER",
+                entity_id=customer_id,
+                before=_block_state(before),
+                after=_block_state(row),
+                reason=reason,
+            )
+    logger.info("customer %s is unblocked (%s)", customer_id, reason or "no reason given")
+    return customer_from_row(row)

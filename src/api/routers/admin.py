@@ -1,4 +1,7 @@
-"""The admin surface: billers, services, fee rules and limits (FR-6, US-07, US-24).
+"""The admin surface: billers, services, fee rules, limits and account blocks.
+
+FR-6, US-07, US-24 for the catalogue, US-23 for blocking and unblocking a
+customer, FR-25 for the audit row every one of those actions leaves behind.
 
 The catalogue was read-only: `GET /billers` and `POST /billers/{code}/inquiry`
 were the only biller routes, so adding a biller or changing a fee meant a
@@ -29,11 +32,14 @@ from fastapi import APIRouter, Query
 
 from src import catalogue
 from src.api.deps import Connection
+from src.api.routers.customers import customer_out
 from src.api.schemas import (
     AuditOut,
     BillerAdminOut,
     BillerIn,
     BillerPatchIn,
+    BlockIn,
+    CustomerOut,
     DisableIn,
     EnableIn,
     FeeRuleCreateIn,
@@ -44,8 +50,10 @@ from src.api.schemas import (
     ServiceAdminOut,
     ServiceIn,
     ServicePatchIn,
+    UnblockIn,
 )
 from src.core import audit, limits
+from src.core.accounts import block_account, unblock_account
 from src.core.fees import FeeRuleSpec, create_rule
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -258,6 +266,55 @@ def set_limits(
         level=changed.level,
         single_payment_limit=changed.single_payment,
         daily_limit=changed.daily,
+    )
+
+
+# --- customers --------------------------------------------------------------
+
+
+@router.post("/customers/{customer_id}/block", response_model=CustomerOut)
+def block_customer(
+    customer_id: UUID, payload: BlockIn, conn: psycopg.Connection = Connection
+) -> CustomerOut:
+    """Stop an account paying (FR-21, US-23).
+
+    The block is real: the payment path refuses the account (the first rule of
+    the fraud chain, src/core/fraud.py) until support unblocks it. The audit row
+    names who asked and why, and carries the block state before and after.
+
+    An account the velocity rule blocked can be unblocked here too, which is what
+    support needs when a customer rings up: the rule's ten minutes is a default,
+    not a sentence.
+    """
+    return customer_out(
+        conn,
+        block_account(
+            conn,
+            customer_id,
+            reason=payload.reason,
+            actor=actor_of(payload),
+        ),
+    )
+
+
+@router.post("/customers/{customer_id}/unblock", response_model=CustomerOut)
+def unblock_customer(
+    customer_id: UUID, payload: UnblockIn, conn: psycopg.Connection = Connection
+) -> CustomerOut:
+    """Let a blocked account pay again (FR-21, US-23).
+
+    Clears support's block and any timed block still running, so "unblocked"
+    means the next payment goes through. Audited with the reason, like every
+    other admin write here.
+    """
+    return customer_out(
+        conn,
+        unblock_account(
+            conn,
+            customer_id,
+            reason=payload.reason,
+            actor=actor_of(payload),
+        ),
     )
 
 

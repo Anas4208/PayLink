@@ -29,7 +29,7 @@ def test_the_schema_carries_every_operation_the_app_serves():
         if method in {"get", "post", "put", "patch", "delete"}
     ]
 
-    assert len(operations) == 40
+    assert len(operations) == 42
     assert ("/payments", "post") in operations
     assert ("/reconciliation/poll", "post") in operations
     # FR-6 and US-24: the admin surface, eleven routes over billers, services,
@@ -42,6 +42,10 @@ def test_the_schema_carries_every_operation_the_app_serves():
     assert ("/admin/billers/{code}/enable", "post") in operations
     assert ("/admin/billers/{code}/services/{service_id}/enable", "post") in operations
     assert ("/agents", "post") in operations
+    # FR-21 and US-23: support blocking and unblocking an account, which the
+    # fraud chain then enforces as its first rule.
+    assert ("/admin/customers/{customer_id}/block", "post") in operations
+    assert ("/admin/customers/{customer_id}/unblock", "post") in operations
 
 
 def test_every_operation_says_what_it_answers_with():
