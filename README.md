@@ -238,6 +238,99 @@ export PAYLINK_TEST_DATABASE_URL=postgresql://paylink:paylink@localhost:5432/pay
 python -m pytest
 ```
 
+## A command-line client
+
+`scripts/paylink.py` is a client for the API: one command per thing a person
+does, over HTTP only. It imports nothing from `src/`, so it is a real client of
+the routes rather than a second entry point into the code that serves them. Run
+it from the repository root against a stack that is up (`docker compose up
+--build`, or the local run above):
+
+```
+python -m scripts.paylink <command> [options]
+```
+
+It talks to `http://localhost:8000` by default; `--base-url` points it at another
+address. The output is a readable summary; `--json` prints the API's own answer
+unchanged, which is what a script consumes. A refusal exits non-zero and prints
+the API's error code and its reason on stderr, so `&&` and `set -e` work.
+
+| Command | What it does |
+| --- | --- |
+| `register --phone +201000000001 --password secret123` | create a customer and their empty wallet |
+| `signin --phone ... --password ...` | check a password and get the customer and wallet ids |
+| `balance <wallet>` | available, held and total |
+| `topup <wallet> --amount 500.00` | put money in by card; `--method AGENT_CASH --agent-id <id>` for cash at an agent |
+| `ledger <wallet>` | the money movements behind the balance |
+| `billers` | every biller, its services, ranges, required fields, and whether it can be paid |
+| `quote --service-id <id> --amount 250.00` | the fee and the total before paying |
+| `pay --customer-id <id> --service-id <id> --account 100200300 --amount 250.00` | pay a bill |
+| `show <reference> [--history]` | one payment, and with `--history` every state change |
+| `biller-status <reference>` | what the biller itself says about the payment |
+| `refund <reference> --reason ...` | request a refund; `--approved-by <admin user id>` approves it and credits the wallet |
+
+### A worked example
+
+With the stack up, this registers a customer, puts money in, and pays a bill:
+
+```bash
+# Register, and keep the two ids every later command needs.
+read CUSTOMER WALLET < <(python -m scripts.paylink register --phone +201000000009 \
+  --password secret123 --json \
+  | python -c 'import json,sys; d=json.load(sys.stdin); print(d["id"], d["wallet_id"])')
+
+# Which services exist, and the id of the electricity one.
+SERVICE=$(python -m scripts.paylink billers | awk '$1=="ELECTROCO" && $2=="Electricity" {print $NF}')
+
+# 500.00 in, the price of a 250.00 bill, then the bill.
+python -m scripts.paylink topup "$WALLET" --amount 500.00
+python -m scripts.paylink quote --service-id "$SERVICE" --amount 250.00
+python -m scripts.paylink pay --customer-id "$CUSTOMER" --service-id "$SERVICE" \
+  --account 100200300 --amount 250.00
+```
+
+That prints, in order, the wallet's three numbers, the quote, and the payment
+(the ids and the reference below come from one run; yours will be different):
+
+```
+topped up 500.00 EGP by card
+  available  500.00 EGP
+  held       0.00 EGP
+  total      500.00 EGP
+
+quote for service 8d3d90ae-8d81-4a65-a15b-14f866feafc7
+  amount    250.00 EGP
+  fee       2.50 EGP
+  total     252.50 EGP
+  fee rule  FIXED
+
+paid 252.50 EGP for account 100200300 (bill 250.00 EGP, fee 2.50 EGP)
+payment PL8E252C2A7C6A  COMPLETED
+  service           8d3d90ae-8d81-4a65-a15b-14f866feafc7
+  account           100200300
+  amount            250.00 EGP
+  fee               2.50 EGP
+  total             252.50 EGP
+  biller reference  EL-A6BF5019AE
+  created           2026-12-16 21:22
+  idempotency key demo-1  (the same key returns this payment and pays nothing twice)
+```
+
+Then the result, with the reference the payment printed:
+
+```bash
+python -m scripts.paylink show PL8E252C2A7C6A --history
+python -m scripts.paylink biller-status PL8E252C2A7C6A
+python -m scripts.paylink ledger "$WALLET"
+```
+
+Inside Compose the same client runs in the app container, where
+`localhost:8000` is the API itself:
+
+```bash
+docker compose exec app python -m scripts.paylink billers
+```
+
 ## Checks (same as CI)
 
 ```
