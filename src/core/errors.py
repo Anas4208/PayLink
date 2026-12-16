@@ -66,3 +66,12 @@ class AlreadyExists(CoreError):
     answer is "that one is taken", which a client shows differently from "that
     one is wrong".
     """
+
+
+class AmountMismatch(CoreError):
+    """The biller answered with an amount that is not the payment's.
+
+    A callback that carries the wrong amount is stored as amount_mismatch and
+    applied to nothing; a support operator recording the same answer by hand is
+    refused with this, so both paths settle on an amount somebody verified.
+    """

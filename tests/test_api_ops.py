@@ -168,3 +168,41 @@ def test_the_row_behind_the_answer_really_moved(wired, conn, make_payment, clien
     client.post(f"{URL}/{REFERENCE}/release", json={"reason": "the biller refused it"})
 
     assert payment_state(conn, payment_id) == "REFUNDED"
+
+
+def test_an_outcome_whose_amount_is_not_the_payments_is_refused(
+    wired, conn, seeded, make_payment, client
+):
+    """The callback path refuses a mismatched amount; so must this one.
+
+    Before: the body's amount was used as it arrived, so a biller answer for 1.00
+    settled a 250.00 payment and charged the wallet the amount nobody verified.
+    """
+    payment_id = make_payment(state="SENT_TO_BILLER")
+    held = ledger_balance(conn, seeded.customer_wallet, "HELD")
+
+    response = client.post(
+        f"{URL}/{REFERENCE}/outcome",
+        json={"outcome": "ACCEPTED", "amount": "1.00", "biller_reference": "EL-1"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"] == "amount_mismatch"
+    assert payment_state(conn, payment_id) == "SENT_TO_BILLER"
+    assert ledger_balance(conn, seeded.customer_wallet, "HELD") == held
+    # Nothing was charged and no fee landed: the hold is untouched.
+    assert ledger_balance(conn, seeded.platform_wallet, "AVAILABLE") == Decimal("0.00")
+
+
+def test_an_outcome_whose_amount_matches_is_applied(wired, conn, seeded, make_payment, client):
+    payment_id = make_payment(state="SENT_TO_BILLER")
+
+    response = client.post(
+        f"{URL}/{REFERENCE}/outcome",
+        json={"outcome": "ACCEPTED", "amount": str(AMOUNT), "biller_reference": "EL-1"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "COMPLETED"
+    assert payment_state(conn, payment_id) == "COMPLETED"
+    assert ledger_balance(conn, seeded.customer_wallet, "HELD") == Decimal("0.00")

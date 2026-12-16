@@ -20,6 +20,7 @@ from src.api.deps import Connection
 from src.api.lookup import payment_at
 from src.api.schemas import OutcomeIn, PaymentOut, RejectIn, ReleaseIn
 from src.billers.models import BillerOutcome, PaymentResult
+from src.core.errors import AmountMismatch
 from src.core.payments import (
     apply_biller_outcome,
     hold_funds,
@@ -89,8 +90,18 @@ def outcome(
     arrives by telephone lands in exactly the state a callback would have put it
     in. The core expects to be inside a transaction here, the way ``pay_bill``
     calls it.
+
+    The amount is checked against the payment first, the way the callback path
+    checks it: an answer that names a different amount than the one this payment
+    is for is refused, so a mistake on the phone cannot settle a payment on an
+    amount nobody verified.
     """
     payment = payment_at(conn, reference)
+    if payload.amount != payment.amount:
+        raise AmountMismatch(
+            f"the biller answered {payload.amount} for a payment of "
+            f"{payment.amount}: an amount that does not match the payment is not applied"
+        )
     result = PaymentResult(
         biller=biller_code(conn, payment),
         reference=payment.reference,
