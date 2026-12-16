@@ -494,6 +494,18 @@ def _wallet_id(
     return row["id"]
 
 
+def wallet_id_for_customer(conn: psycopg.Connection, customer_id: UUID) -> UUID:
+    """The wallet a customer's money lives in.
+
+    Public because registering and signing in both answer with it: without it the
+    first three steps of a demo (register, top up, read the balance) need a psql
+    query, because no endpoint returned a wallet id.
+
+    Raises NotFoundError.
+    """
+    return _wallet_id(conn, "CUSTOMER", customer_id)
+
+
 def _ledger_entry(
     conn: psycopg.Connection,
     wallet_id: UUID,

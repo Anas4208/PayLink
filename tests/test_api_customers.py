@@ -158,3 +158,39 @@ def test_a_level_that_is_not_a_level_is_400(wired, conn, seeded: Seeded, client)
 
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_request"
+
+
+# --- the wallet id, so the first minute of a demo needs no psql -------------
+#
+# Nothing returned a wallet id, so register -> top up -> read the balance, the
+# first three steps of any demo, needed
+#   SELECT id FROM wallets WHERE owner_type='CUSTOMER' AND owner_id='<id>';
+# in the middle of it.
+
+
+def test_registering_answers_with_the_wallet_id_the_next_step_needs(wired, conn, client):
+    response = client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
+
+    assert response.status_code == 201
+    body = response.json()
+    wallet_id = conn.execute(
+        "SELECT id FROM wallets WHERE owner_type = 'CUSTOMER' AND owner_id = %s",
+        (body["id"],),
+    ).fetchone()[0]
+    assert body["wallet_id"] == str(wallet_id)
+
+    assert client.get(f"/wallets/{body['wallet_id']}").status_code == 200
+    top_up = client.post(
+        f"/wallets/{body['wallet_id']}/topups", json={"amount": "100.00"}
+    )
+    assert top_up.status_code == 201
+    assert top_up.json()["available"] == "100.00"
+
+
+def test_signing_in_answers_with_the_same_wallet_id(wired, conn, client):
+    registered = client.post(CUSTOMERS, json={"phone": PHONE, "password": PASSWORD})
+
+    response = client.post(SESSIONS, json={"phone": PHONE, "password": PASSWORD})
+
+    assert response.status_code == 200
+    assert response.json()["wallet_id"] == registered.json()["wallet_id"]

@@ -105,6 +105,8 @@ class CustomerOut(BaseModel):
     blocked: bool
     blocked_until: datetime | None
     created_at: datetime
+    wallet_id: UUID
+    """The wallet the money lives in, so register then top up needs no psql."""
 
 
 class SignInIn(BaseModel):
@@ -125,6 +127,7 @@ class SessionOut(BaseModel):
 
     customer_id: UUID
     level: VerificationLevel
+    wallet_id: UUID
     token: str | None = None
     token_note: str = (
         "no session token: this API has no authentication scheme yet, so a caller "
@@ -518,6 +521,33 @@ class BillerPatchIn(AdminActionIn):
 
 class DisableIn(AdminActionIn):
     """Switching a biller or a service off. The reason is what an auditor reads."""
+
+
+class EnableIn(AdminActionIn):
+    """Switching a biller or a service back on (US-07).
+
+    Its own body and its own route rather than ``active`` on a PATCH, so the audit
+    log says which of the two happened - the same reason disabling is its own.
+    """
+
+
+class AgentIn(AdminActionIn):
+    """A new agent: the name and the phone number its commission is paid against."""
+
+    name: str = Field(min_length=1, max_length=100)
+    phone: str = Field(pattern=PHONE_PATTERN)
+
+
+class AgentOut(BaseModel):
+    """One agents row, and the AGENT wallet its commission lands in (US-19)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    phone: str
+    active: bool
+    wallet_id: UUID
 
 
 class FeeRuleIn(BaseModel):
