@@ -29,13 +29,19 @@ def test_the_schema_carries_every_operation_the_app_serves():
         if method in {"get", "post", "put", "patch", "delete"}
     ]
 
-    assert len(operations) == 36
+    assert len(operations) == 40
     assert ("/payments", "post") in operations
     assert ("/reconciliation/poll", "post") in operations
-    # FR-6 and US-24: the admin surface, nine routes over billers, services,
+    # FR-6 and US-24: the admin surface, eleven routes over billers, services,
     # fee rules, limits and the audit log.
     assert ("/admin/billers", "post") in operations
     assert ("/admin/audit", "get") in operations
+    # The routes the live run found missing: refund approval (US-30), switching a
+    # biller or a service back on (US-07), and creating an agent (US-19).
+    assert ("/payments/{reference}/refunds/{refund_id}/approve", "post") in operations
+    assert ("/admin/billers/{code}/enable", "post") in operations
+    assert ("/admin/billers/{code}/services/{service_id}/enable", "post") in operations
+    assert ("/agents", "post") in operations
 
 
 def test_every_operation_says_what_it_answers_with():
