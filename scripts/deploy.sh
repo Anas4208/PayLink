@@ -45,7 +45,9 @@ compose() { PAYLINK_SHA=$COMPOSE_SHA docker compose "${COMPOSE_FILES[@]}" "$@"; 
 # asks for one Dockerfile per component), so a deploy builds and tags all of
 # them, and a rollback has to put all of them back. The list is what preflight
 # checks and what build_image builds: add a component here and the rest follows.
-IMAGES=(paylink paylink-notifications paylink-reconciliation)
+# The four mock billers are components like any other: a deploy that left them on
+# an old image would be a stack paying through code that was replaced.
+IMAGES=(paylink paylink-notifications paylink-reconciliation paylink-electroco paylink-aquaco paylink-topupnet paylink-netco)
 
 # A function, not an associative array: macOS still ships bash 3.2, where
 # `declare -A` does not exist, and a teammate deploying from a Mac has to get the
@@ -55,12 +57,16 @@ dockerfile_for() {
 	paylink) printf 'Dockerfile' ;;
 	paylink-notifications) printf 'Dockerfile.notifications' ;;
 	paylink-reconciliation) printf 'Dockerfile.reconciliation' ;;
+	paylink-electroco) printf 'Dockerfile.electroco' ;;
+	paylink-aquaco) printf 'Dockerfile.aquaco' ;;
+	paylink-topupnet) printf 'Dockerfile.topupnet' ;;
+	paylink-netco) printf 'Dockerfile.netco' ;;
 	*) die "no Dockerfile is registered for image $1" ;;
 	esac
 }
 # The services those images run as, for the check that the stack is really on the
 # image this deploy built.
-SERVICES=(app notifications reconciliation)
+SERVICES=(app notifications reconciliation electroco aquaco topupnet netco)
 
 STATE_DIR=$ROOT/.deploy
 LIVE_FILE=$STATE_DIR/live_sha
@@ -170,6 +176,10 @@ assert_running_image() {
 		app) name=paylink ;;
 		notifications) name=paylink-notifications ;;
 		reconciliation) name=paylink-reconciliation ;;
+		electroco) name=paylink-electroco ;;
+		aquaco) name=paylink-aquaco ;;
+		topupnet) name=paylink-topupnet ;;
+		netco) name=paylink-netco ;;
 		esac
 		cid=$(compose ps -q "$service")
 		if [ -z "$cid" ]; then

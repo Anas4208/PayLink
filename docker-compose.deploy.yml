@@ -30,3 +30,18 @@ services:
 
   reconciliation:
     image: "paylink-reconciliation:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  # The four mock billers are components with their own images too. A deploy that
+  # pinned the app and left a biller on the previous build would be a stack that
+  # pays through code it is not running.
+  electroco:
+    image: "paylink-electroco:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  aquaco:
+    image: "paylink-aquaco:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  topupnet:
+    image: "paylink-topupnet:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  netco:
+    image: "paylink-netco:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
