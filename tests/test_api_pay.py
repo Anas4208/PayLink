@@ -125,3 +125,22 @@ def test_pay_without_an_idempotency_key_is_400(wired, conn, seeded, client):
 
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_request"
+
+
+def test_a_completed_payment_has_no_requery_clock(wired, conn, seeded, client):
+    """A settled payment has nothing left to ask the biller.
+
+    The clock was left at the value `mark_sent` set, so a COMPLETED payment read
+    as "will be checked again" on the wire even though `due_payments` skips it.
+    """
+    funded(conn, seeded, Decimal("1000.00"))
+    body = payment_body(
+        seeded, amount="250.00", service_id=seeded.electroco_service_id, account="01001234567"
+    )
+
+    response = client.post(URL, json=body, headers=idempotent("pay-1"))
+
+    assert response.status_code == 200
+    payment = response.json()
+    assert payment["state"] == "COMPLETED"
+    assert payment["next_check_at"] is None

@@ -66,6 +66,19 @@ logger = logging.getLogger(__name__)
 REFERENCE_PREFIX = "PL"
 REFERENCE_ATTEMPTS = 3
 
+# The unique index that makes one idempotency key one payment per customer. A
+# request that loses the race to insert it gets a UniqueViolation on this index,
+# which is a replay and not a database failure (see _insert_payment).
+IDEMPOTENCY_INDEX = "payments_idem_uk"
+
+
+class _ConcurrentReplay(Exception):
+    """Another request inserted this idempotency key first.
+
+    Raised by _insert_payment and caught in create_payment, which answers it with
+    the stored payment. It never leaves this module.
+    """
+
 # What a payment that nobody answered is marked with, so support can tell a biller
 # that was too slow from one that could not be reached at all.
 TIMEOUT_ERROR_CODE = "BILLER_TIMEOUT"
@@ -146,14 +159,40 @@ def _balance(conn: psycopg.Connection, wallet_id: UUID, bucket: str) -> Decimal:
     return row["balance"]
 
 
-def _refunded_total(conn: psycopg.Connection, payment_id: UUID) -> Decimal:
+def _refunded_total(
+    conn: psycopg.Connection, payment_id: UUID, *, exclude: UUID | None = None
+) -> Decimal:
+    """The money this payment is already committed to refunding.
+
+    A REQUESTED refund has moved nothing yet, but it is a promise against the
+    same money, so it counts here: two requests can never both be paid. The one
+    row that must not count is the row being approved, which is what ``exclude``
+    is for (US-30).
+    """
     row = _fetchone(
         conn,
         "SELECT coalesce(sum(amount), 0) AS total FROM refunds "
-        "WHERE payment_id = %s AND status <> 'REJECTED'",
-        (payment_id,),
+        "WHERE payment_id = %s AND status <> 'REJECTED' "
+        "AND (%s::uuid IS NULL OR id <> %s::uuid)",
+        (payment_id, exclude, exclude),
     )
     return row["total"]
+
+
+def _pending_refund_hint(conn: psycopg.Connection, payment_id: UUID) -> str:
+    """Where to approve the refund that is holding part of this payment."""
+    row = _fetchone(
+        conn,
+        "SELECT id FROM refunds WHERE payment_id = %s AND status = 'REQUESTED' "
+        "ORDER BY requested_at LIMIT 1",
+        (payment_id,),
+    )
+    if row is None:
+        return ""
+    return (
+        f"; refund {row['id']} is REQUESTED for this payment and can be approved "
+        "with POST /payments/{reference}/refunds/{refund_id}/approve"
+    )
 
 
 def _refund_from_row(row: dict) -> Refund:
@@ -285,6 +324,9 @@ def _insert_payment(
                 )
                 return row["id"]
         except psycopg.errors.UniqueViolation as error:
+            if error.diag.constraint_name == IDEMPOTENCY_INDEX:
+                # A concurrent request with the same key won: a replay, not a fault.
+                raise _ConcurrentReplay from error
             if error.diag.constraint_name != "payments_reference_key":
                 raise
             logger.warning("payment reference %s was already taken; generating another", reference)
@@ -400,7 +442,26 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
         # refused here, so no row exists and no biller ever sees it.
         total = cmd.amount + fee
         limits.enforce(conn, customer_id=cmd.customer_id, amount=cmd.amount, total=total)
-        payment_id = _insert_payment(conn, cmd, fee, total)
+        try:
+            payment_id = _insert_payment(conn, cmd, fee, total)
+        except _ConcurrentReplay:
+            # Two requests with one key both got past the SELECT above and the
+            # other one inserted first. This request is the replay it would have
+            # been a moment later, so it answers with the stored payment: a
+            # retry on a slow network must never become a 5xx (US-11, NFR-1).
+            stored = _fetchone(
+                conn,
+                f"SELECT request_hash, {PAYMENT_COLUMNS} FROM payments "
+                "WHERE customer_id = %s AND idempotency_key = %s",
+                (cmd.customer_id, cmd.idempotency_key),
+            )
+            if stored is None:  # the winner rolled back: nothing to replay
+                raise
+            if stored["request_hash"] != cmd.request_hash:
+                raise IdempotencyConflict(
+                    "this idempotency key was already used for a different request"
+                ) from None
+            return CreateResult(payment=payment_from_row(stored), replayed=True)
         _transition(
             conn,
             _lock_payment(conn, payment_id),
@@ -431,6 +492,18 @@ def _wallet_id(
     if row is None:
         raise NotFoundError(f"no {owner_type} wallet" + (f" for {owner_id}" if owner_id else ""))
     return row["id"]
+
+
+def wallet_id_for_customer(conn: psycopg.Connection, customer_id: UUID) -> UUID:
+    """The wallet a customer's money lives in.
+
+    Public because registering and signing in both answer with it: without it the
+    first three steps of a demo (register, top up, read the balance) need a psql
+    query, because no endpoint returned a wallet id.
+
+    Raises NotFoundError.
+    """
+    return _wallet_id(conn, "CUSTOMER", customer_id)
 
 
 def _ledger_entry(
@@ -545,6 +618,12 @@ def _complete(
             "agent commission",
             actor=actor,
         )
+    # Nothing is left to ask the biller about a settled payment, so the re-query
+    # clock is cleared here: a COMPLETED payment must not read as "will be
+    # checked again" on the wire. The row is what matters, and the value carried
+    # on the payment is cleared with it so the answer says the same thing.
+    schedule_recheck(conn, payment.id, payment.check_attempts, settled=True)
+    payment = replace(payment, next_check_at=None)
     return _transition(conn, payment, PaymentState.COMPLETED, "the biller accepted the payment")
 
 
@@ -884,6 +963,7 @@ def refund_payment(
             raise ValidationError(
                 f"refunds for payment {payment.id} would total {already + requested}, "
                 f"more than the {payment.amount} paid"
+                + _pending_refund_hint(conn, payment.id)
             )
         status = RefundStatus.PAID if approved_by is not None else RefundStatus.REQUESTED
         row = _fetchone(
@@ -909,6 +989,70 @@ def refund_payment(
                 actor=actor or audit.Actor.admin(approved_by),
             )
         return _refund_from_row(row)
+
+
+REFUND_COLUMNS = (
+    "id, payment_id, amount, status, reason, approved_by, requested_at, decided_at"
+)
+
+
+def approve_refund(
+    conn: psycopg.Connection,
+    payment_id: UUID,
+    refund_id: UUID,
+    *,
+    approved_by: UUID,
+    reason: str | None = None,
+    actor: audit.Actor | None = None,
+) -> Refund:
+    """Approve a REQUESTED refund: PAID, and the customer wallet is credited (US-30).
+
+    The cap counts every refund that has not been rejected *except this row*. That
+    is the whole of the old bug: the request was counted against itself, so a full
+    refund could never be approved - only a smaller one than was asked for.
+
+    Raises NotFoundError, InvalidTransition, ValidationError.
+    """
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        row = _fetchone(
+            conn,
+            f"SELECT {REFUND_COLUMNS} FROM refunds "
+            "WHERE id = %s AND payment_id = %s FOR UPDATE",
+            (refund_id, payment.id),
+        )
+        if row is None:
+            raise NotFoundError(f"no refund {refund_id} for payment {payment.id}")
+        refund = _refund_from_row(row)
+        if refund.status is not RefundStatus.REQUESTED:
+            raise InvalidTransition(
+                f"only a REQUESTED refund can be approved, not {refund.status.value}"
+            )
+        already = _refunded_total(conn, payment.id, exclude=refund.id)
+        if already + refund.amount > payment.amount:
+            raise ValidationError(
+                f"refunds for payment {payment.id} would total {already + refund.amount}, "
+                f"more than the {payment.amount} paid"
+            )
+        if _fetchone(conn, "SELECT 1 FROM admin_users WHERE id = %s", (approved_by,)) is None:
+            raise NotFoundError(f"no admin {approved_by} to approve this refund")
+        decided = _fetchone(
+            conn,
+            "UPDATE refunds SET status = %s, approved_by = %s, decided_at = now() "
+            f"WHERE id = %s RETURNING {REFUND_COLUMNS}",
+            (RefundStatus.PAID.value, approved_by, refund.id),
+        )
+        _ledger_entry(
+            conn,
+            _wallet_id(conn, "CUSTOMER", payment.customer_id),
+            payment.id,
+            "REFUND",
+            "AVAILABLE",
+            refund.amount,
+            reason or refund.reason,
+            actor=actor or audit.Actor.admin(approved_by),
+        )
+        return _refund_from_row(decided)
 
 
 def get_payment(

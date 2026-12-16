@@ -21,6 +21,8 @@ Two shapes worth knowing before reading:
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 import pytest
 from conftest import create_test_payment  # noqa: F401 - keeps the fixture imports honest
 from fastapi.testclient import TestClient
@@ -384,3 +386,102 @@ def test_the_audit_log_can_be_read_and_not_written_over_http(conn, seeded, clien
     assert client.delete(AUDIT).status_code == 405
     assert client.put(AUDIT, json={}).status_code == 405
     assert client.post(AUDIT, json={}).status_code == 405
+
+
+# --- a fee changed today applies today (US-24) ------------------------------
+#
+# US-24: "Given a changed fee value, When a new payment is made, Then the new fee
+# applies". The seeded rule is dated today as well, and the engine used to charge
+# the lower of two rules starting on the same day, so there was no value an admin
+# could write that changed today's price: a same-day rule lost to the lower
+# same-day rule, and a later-dated one was not in force yet.
+
+
+def test_a_fee_rule_written_today_changes_todays_quote(conn, seeded, client):
+    quote = {"service_id": str(seeded.electroco_service_id), "amount": "250.00"}
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "2.50"
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/fee-rules",
+        json={
+            "kind": "FIXED",
+            "params": {"fee": "5.00"},
+            "actor_id": "admin.one@paylink.test",
+            "reason": "ElectroCo raised its fee",
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "5.00"
+
+
+def test_a_rule_dated_tomorrow_still_leaves_todays_price_alone(conn, seeded, client):
+    """The other half of US-24: a rule that has not started yet is not in force."""
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    quote = {"service_id": str(seeded.electroco_service_id), "amount": "250.00"}
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/fee-rules",
+        json={
+            "kind": "FIXED",
+            "params": {"fee": "4.00"},
+            "effective_from": tomorrow,
+            "actor_id": "admin.one@paylink.test",
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert client.post("/payments/quote", json=quote).json()["fee"] == "2.50"
+
+
+# --- switching a biller or a service back on (US-07) ------------------------
+#
+# Disabling had no undo: one mistaken disable during a demo left a biller off with
+# no way back but psql.
+
+
+def test_an_admin_turns_a_disabled_biller_back_on(conn, seeded, client):
+    assert client.post(
+        f"{BILLERS}/ELECTROCO/disable",
+        json={"actor_id": "admin.one@paylink.test", "reason": "by mistake"},
+    ).status_code == 200
+    assert "ELECTROCO" not in {b["code"] for b in client.get("/billers").json()}
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/enable",
+        json={"actor_id": "admin.two@paylink.test", "reason": "that was a mistake"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is True
+    assert "ELECTROCO" in {b["code"] for b in client.get("/billers").json()}
+    row = audit_rows(client, action="BILLER_ENABLED")[0]
+    assert row["before_state"]["active"] is False
+    assert row["after_state"]["active"] is True
+
+
+def test_an_admin_turns_a_disabled_service_back_on(conn, seeded, client):
+    assert client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/disable",
+        json={"actor_id": "admin.one@paylink.test", "reason": "by mistake"},
+    ).status_code == 200
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/enable",
+        json={"actor_id": "admin.two@paylink.test", "reason": "that was a mistake"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is True
+    catalogue = {b["code"]: b for b in client.get("/billers").json()}
+    assert [s["name"] for s in catalogue["ELECTROCO"]["services"]] == ["Electricity"]
+    assert audit_rows(client, action="SERVICE_ENABLED")
+
+
+def test_enabling_a_biller_that_is_already_on_changes_nothing(conn, seeded, client):
+    """Idempotent, and still audited: the log says who asked and when."""
+    response = client.post(f"{BILLERS}/ELECTROCO/enable", json={"actor_id": "admin"})
+
+    assert response.status_code == 200
+    assert response.json()["active"] is True
+    assert audit_rows(client, action="BILLER_ENABLED")

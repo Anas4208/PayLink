@@ -32,12 +32,13 @@ from psycopg.rows import dict_row
 
 from src.core import audit
 from src.core.errors import (
+    AlreadyExists,
     DuplicateAccount,
     InvalidCredentials,
     NotFoundError,
     ValidationError,
 )
-from src.core.types import Customer, VerificationLevel
+from src.core.types import Agent, Customer, VerificationLevel
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +190,67 @@ def register_or_sign_in(
             raise DuplicateAccount(
                 "this phone number is already registered"
             ) from error
+
+
+def create_agent(
+    conn: psycopg.Connection,
+    *,
+    name: str,
+    phone: str,
+    reason: str | None = None,
+    actor: audit.Actor | None = None,
+) -> Agent:
+    """One agent and the AGENT wallet its commission and cash top-ups need.
+
+    US-19 pays an agent a share of every fee and US-05 lets an agent hand cash to
+    a customer out of its own wallet. Both need an agents row and a wallet row, and
+    until now neither could be created through the API: a demo started with two
+    INSERTs in psql.
+
+    One transaction for both rows, so an agent without a wallet - an agent whose
+    commission cannot be paid - is not a state this can leave behind.
+
+    Raises AlreadyExists for a phone number that already has an agent.
+    """
+    with conn.transaction():
+        try:
+            # A savepoint: a duplicate must not poison the caller's transaction.
+            with conn.transaction():
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    cursor.execute(
+                        "INSERT INTO agents (name, phone) VALUES (%s, %s) "
+                        "RETURNING id, name, phone, active",
+                        (name, phone),
+                    )
+                    row = cursor.fetchone()
+        except psycopg.errors.UniqueViolation as error:
+            if error.diag.constraint_name != "agents_phone_key":
+                raise
+            raise AlreadyExists("an agent with this phone number already exists") from error
+        wallet_id = conn.execute(
+            "INSERT INTO wallets (owner_type, owner_id) VALUES ('AGENT', %s) RETURNING id",
+            (row["id"],),
+        ).fetchone()[0]
+        audit.record(
+            conn,
+            actor=actor or audit.Actor.system("create-agent"),
+            action="AGENT_CREATED",
+            entity_type="AGENT",
+            entity_id=row["id"],
+            after={
+                "name": row["name"],
+                "phone": row["phone"],
+                "wallet_id": str(wallet_id),
+            },
+            reason=reason,
+        )
+    return Agent(
+        id=row["id"],
+        name=row["name"],
+        phone=row["phone"],
+        active=row["active"],
+        wallet_id=wallet_id,
+    )
 
 
 def authenticate(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:

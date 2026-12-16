@@ -11,7 +11,7 @@ serve and wrote the rest down. Anas then decided the missing service functions
 should be written here too, so this file records both: what was closed, and what
 is still missing and why.
 
-## 1. The 36 endpoints, and the service function each one calls
+## 1. The 40 endpoints, and the service function each one calls
 
 | # | Method and path | Service function |
 |---|---|---|
@@ -51,6 +51,10 @@ is still missing and why.
 | 34 | `POST /admin/billers/{code}/services/{service_id}/fee-rules` | `fees.create_rule` |
 | 35 | `PUT /admin/limits/{level}` | `limits.set_limits` |
 | 36 | `GET /admin/audit` | `audit.history` |
+| 37 | `POST /payments/{reference}/refunds/{refund_id}/approve` | `payments.approve_refund` |
+| 38 | `POST /admin/billers/{code}/enable` | `catalogue.enable_biller` |
+| 39 | `POST /admin/billers/{code}/services/{service_id}/enable` | `catalogue.enable_service` |
+| 40 | `POST /agents` | `accounts.create_agent` |
 
 ## 2. What this branch closed
 
@@ -73,7 +77,65 @@ is still missing and why.
   `biller_services` and `required_fields`, drops disabled billers and disabled
   services, and marks a biller with no adapter as unpayable.
 
-## 3. Gaps that remain
+## 3. What the live run on 16 December closed
+
+A full-stack sweep ran the five migrations and these seeds against a real
+PostgreSQL, started uvicorn and called all 36 operations. Nine things it found are
+fixed here. Every one of them has a test that fails without the fix and passes
+with it.
+
+- **No PLATFORM wallet existed, so no payment could ever complete.** Nothing in
+  `db/migrations`, nothing in `db/seeds` and no endpoint created the wallet
+  `payments._complete()` credits the fee to, so on a fresh database every
+  completed payment raised "no PLATFORM wallet" and the whole request rolled back:
+  the customer got a 404 for a payment the biller had already accepted. The suite
+  was green only because `tests/conftest.py` inserts that wallet itself.
+  `db/seeds/0002_platform_wallet.sql` is the fix, and `tests/test_seed_db.py` now
+  settles a payment on a database that only ran the seeds.
+- **Two requests with one Idempotency-Key answered 500.** `_insert_payment` only
+  recognised the unique violation on the payment reference and let the one on
+  `payments_idem_uk` fall through to the generic database handler, so a retry on a
+  slow network - the case US-11 exists for - got `database_unavailable`. The
+  losing request now answers with the stored payment, and with a 409 when its body
+  is a different request.
+- **A refund could never be approved (US-30).** `_refunded_total` counted the
+  REQUESTED row against the same cap it was being approved against, so approving a
+  full refund was refused as over-refunding, and there was no approve route at
+  all. The row being approved no longer counts against itself, and
+  `POST /payments/{reference}/refunds/{refund_id}/approve` is the missing half.
+- **`/ops/payments/{reference}/outcome` applied an amount it had not checked.** A
+  support operator recording a biller answer of 1.00 for a 300.00 payment settled
+  it and charged the wallet. It answers 409 `amount_mismatch` now, the way the
+  callback path refuses the same thing.
+- **A fee written today did not change today's price (US-24).** The precedence
+  ends at the row written last instead of the lower fee; gap 3 has the detail.
+- **No endpoint returned a wallet id.** `POST /customers` and `POST /sessions` now
+  answer with `wallet_id`, so register, top up and read the balance needs no psql
+  in the middle. It is on those two responses rather than a new customer resource
+  because the caller already holds the customer after either call, and a new
+  `GET /customers/{id}` would have meant a resource that exists only to carry one
+  field.
+- **A disabled biller or service could not be re-enabled.** Two enable routes,
+  each with its own audit action; gap 2 has the detail.
+- **No endpoint created an agent.** `POST /agents` writes the `agents` row and the
+  `AGENT` wallet in one transaction and answers with the wallet id, so US-19
+  commission and US-05 cash top-up no longer start with two INSERTs in psql.
+- **The seeded services carried no input fields (US-08).** All four answered
+  `required_fields: []`, so a client was never told it needs a meter number.
+  `db/seeds/0003_service_required_fields.sql` fills them, and leaves alone any
+  service an admin has given fields of its own.
+- Smaller ones from the same run: a negative commission is refused while a 0.00
+  fee is still answerable, a COMPLETED payment clears `next_check_at` instead of
+  reading as "will be checked again", and a quote resolves the biller's adapter so
+  it refuses a service nothing can pay rather than promising a price.
+
+What this does not fix, on purpose: authentication (gap 1), the velocity rule
+(gap 7), the one database transaction per request that holds a wallet row lock
+across the biller call, and the in-memory adapter state that lets a re-query
+forget a payment its biller accepted. Those are known, they are bigger than this
+change, and the last two need a redesign rather than a patch.
+
+## 4. Gaps that remain
 
 ### Gap 1: identity exists, authentication does not
 
@@ -91,9 +153,17 @@ admin routes. Until then the API is a trusted-network surface.
 ### Gap 2: no biller or service management (US-07) - closed
 
 The catalogue could be read and not written. Closed: `POST /admin/billers`,
-`PATCH /admin/billers/{code}`, `POST /admin/billers/{code}/disable`, and the same
-three for services, all on `src/catalogue.py` (`create_biller`, `update_biller`,
-`disable_biller`, `create_service`, `update_service`, `disable_service`).
+`PATCH /admin/billers/{code}`, `POST /admin/billers/{code}/disable`,
+`POST /admin/billers/{code}/enable`, and the same for services, all on
+`src/catalogue.py` (`create_biller`, `update_biller`, `disable_biller`,
+`enable_biller`, `create_service`, `update_service`, `disable_service`,
+`enable_service`).
+
+The enable routes were added on 16 Dec: a disable had no undo, so one mistaken
+call during a demo left a biller off with no way back but psql. Switching a biller
+on is its own route and its own audit action (`BILLER_ENABLED`,
+`SERVICE_ENABLED`) rather than `active` on a PATCH, so the log says which of the
+two happened.
 
 A service is created with the fee rule that prices it, in one transaction. A
 service with no rule is a service every payment to which fails, so it is not a
@@ -110,13 +180,16 @@ same for the two limits.
 
 Two things a reviewer should know before using it:
 
-* **A rule written for the same day as an existing rule does not override it.**
-  `select_fee_rule` charges the lower of two rules that start on the same day and
-  logs an anomaly (0002). A fee change therefore supersedes a rule that started
-  *earlier*; changing a fee on the day the previous rule started needs a later
-  `effective_from`. Nothing here changes that behaviour, which is deliberate:
-  charging the higher of two same-day rules is the thing the rule was written to
-  prevent.
+* **A rule written for the same day as an existing rule now overrides it**,
+  when it is written later. Until 16 Dec `select_fee_rule` charged the lower of
+two rules that start on the same day, so no value an admin could write changed
+today's price: a same-day rule lost to the lower same-day rule and a later-dated
+one was not in force yet. That failed US-24's own acceptance criterion ("Given a
+changed fee value, When a new payment is made, Then the new fee applies"), which a
+reviewer tries live, so the precedence now ends: promotion, then the later
+`effective_from`, then the row written last (`created_at`), and the lower fee only
+when two rows were written at the same instant - which is the data mistake the
+engine still logs an anomaly about.
 * **There is no `update_rule` or `delete_rule`.** A wrong rule is superseded by a
   later one, the way `db/migrations` supersedes a migration with a new file. That
   keeps every price that was ever charged explainable from the rows.
@@ -197,7 +270,7 @@ state the row was inserted in, so a new payment's history reads
 `from_state` is null on the first event. Left alone: the migration is frozen, and
 changing it now would rewrite event rows that already exist.
 
-## 4. Decisions worth knowing before reviewing
+## 5. Decisions worth knowing before reviewing
 
 - **Money is a decimal string on the wire.** A JSON number arrives in Python as a
   float, and a float has already lost the value, so `schemas.Money` refuses a

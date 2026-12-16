@@ -94,3 +94,38 @@ def test_a_float_amount_is_400(wired, conn, seeded: Seeded, client):
 
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_request"
+
+
+def test_a_quote_for_a_biller_with_no_adapter_is_refused(wired, seeded, client):
+    """A quote may not promise a price for a service nothing can pay.
+
+    A biller with no adapter makes POST /payments/pay answer 500
+    biller_not_configured after the money is already held, and the quote answered
+    200 with a fee. The quote now resolves the adapter the payment would use.
+    """
+    assert client.post(
+        "/admin/billers",
+        json={
+            "code": "TESTCO",
+            "name": "Test Co",
+            "protocol": "REST_JSON",
+            "actor_id": "admin.one@paylink.test",
+        },
+    ).status_code == 201
+    created = client.post(
+        "/admin/billers/TESTCO/services",
+        json={
+            "name": "Test service",
+            "min_amount": "5.00",
+            "max_amount": "1000.00",
+            "required_fields": [],
+            "fee_rule": {"kind": "FIXED", "params": {"fee": "1.50"}},
+            "actor_id": "admin.one@paylink.test",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    response = client.post(URL, json={"service_id": created.json()["id"], "amount": "20.00"})
+
+    assert response.status_code == 500
+    assert response.json()["error"] == "biller_not_configured"

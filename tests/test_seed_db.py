@@ -17,10 +17,19 @@ import io
 from datetime import date
 from decimal import Decimal
 
+from conftest import fund_wallet, ledger_balance
 from psycopg.rows import dict_row
 
 from scripts.seed import discover, run
+from src.billers.models import BillerOutcome, PaymentResult
 from src.core.fees import FeeRule, fee_for_service
+from src.core.payments import (
+    apply_biller_outcome,
+    create_payment,
+    hold_funds,
+    mark_sent,
+)
+from src.core.types import NewPayment, PaymentState
 
 
 def apply_seed(conn) -> None:
@@ -83,7 +92,11 @@ def test_the_seed_file_is_discovered_by_the_runner():
     # and refuses two files with one version, so this fails on a seed a deploy
     # would not pick up.
     seeds = discover()
-    assert [seed.filename for seed in seeds] == ["0001_billers_services_and_fees.sql"]
+    assert [seed.filename for seed in seeds] == [
+        "0001_billers_services_and_fees.sql",
+        "0002_platform_wallet.sql",
+        "0003_service_required_fields.sql",
+    ]
 
 
 def test_the_seed_creates_the_four_billers_the_brief_names(conn):
@@ -182,3 +195,102 @@ def test_the_seed_does_not_undo_an_admins_fee_change(conn):
     apply_seed(conn)
     assert len(rules_of(conn, water)) == 1
     assert fee(conn, water, "350.00") == Decimal("3.00")
+
+
+# --- what a fresh database needs that the seed did not create ---------------
+#
+# The live run on 16 Dec started a real stack on a fresh database, ran the five
+# migrations and these seeds, and could not complete a single payment: the fee
+# income wallet did not exist, so `_complete()` raised "no PLATFORM wallet" and
+# the whole request rolled back. The suite was green because tests/conftest.py
+# inserts that wallet itself, which is why the seed was never asked for one.
+
+
+def test_the_seed_creates_the_platform_wallet_every_completed_payment_needs(conn):
+    apply_seed(conn)
+
+    rows = conn.execute(
+        "SELECT count(*) FROM wallets WHERE owner_type = 'PLATFORM'"
+    ).fetchone()[0]
+    assert rows == 1
+
+
+def test_a_payment_completes_on_a_database_that_only_ran_the_seeds(conn):
+    """Seed, one customer, one payment: the fee lands and the payment settles."""
+    apply_seed(conn)
+    service_id = conn.execute(
+        """
+        SELECT s.id
+          FROM biller_services s
+          JOIN billers b ON b.id = s.biller_id
+         WHERE b.code = 'ELECTROCO' AND s.name = 'Electricity'
+        """
+    ).fetchone()[0]
+    customer = conn.execute(
+        "INSERT INTO customers (phone, password_hash) VALUES (%s, %s) RETURNING id",
+        ("+201000000091", "not-a-real-hash"),
+    ).fetchone()[0]
+    wallet = conn.execute(
+        "INSERT INTO wallets (owner_type, owner_id) VALUES ('CUSTOMER', %s) RETURNING id",
+        (customer,),
+    ).fetchone()[0]
+    fund_wallet(conn, wallet, Decimal("500.00"))
+
+    created = create_payment(
+        conn,
+        NewPayment(
+            customer_id=customer,
+            service_id=service_id,
+            amount=Decimal("250.00"),
+            account="MTR-10042",
+            idempotency_key="fresh-1",
+            request_hash="hash",
+        ),
+    )
+    hold_funds(conn, created.payment.id)
+    mark_sent(conn, created.payment.id)
+    with conn.transaction():
+        settled = apply_biller_outcome(
+            conn,
+            created.payment.id,
+            PaymentResult(
+                biller="ELECTROCO",
+                reference=created.payment.reference,
+                outcome=BillerOutcome.ACCEPTED,
+                amount=Decimal("250.00"),
+                biller_reference="EL-FRESH",
+            ),
+        )
+
+    assert settled.state is PaymentState.COMPLETED
+    assert ledger_balance(conn, wallet, "HELD") == Decimal("0.00")
+    platform = conn.execute(
+        "SELECT id FROM wallets WHERE owner_type = 'PLATFORM'"
+    ).fetchone()[0]
+    assert ledger_balance(conn, platform, "AVAILABLE") == Decimal("2.50")
+
+
+def test_the_seed_gives_every_service_the_input_us_08_asks_it_for(conn):
+    """US-08: a client has to be told it needs a meter number before it pays."""
+    apply_seed(conn)
+
+    fields = {
+        (code, name): required
+        for code, name, required in conn.execute(
+            """
+            SELECT b.code, s.name, s.required_fields
+              FROM biller_services s
+              JOIN billers b ON b.id = s.biller_id
+            """
+        ).fetchall()
+    }
+    assert fields[("ELECTROCO", "Electricity")] == [
+        {"name": "meter", "label": "Meter number"}
+    ]
+    assert fields[("AQUACO", "Water")] == [{"name": "meter", "label": "Meter number"}]
+    assert fields[("TOPUPNET", "Mobile top-up")] == [
+        {"name": "phone", "label": "Phone number"}
+    ]
+    assert fields[("NETCO", "Internet")] == [
+        {"name": "subscriber", "label": "Subscriber number"}
+    ]

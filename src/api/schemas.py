@@ -76,6 +76,8 @@ Money = Annotated[
 """An exact EGP amount: Decimal in the code, a two-decimal string on the wire."""
 
 PositiveMoney = Annotated[Money, Field(gt=0)]
+NonNegativeMoney = Annotated[Money, Field(ge=0)]
+"""Zero is a real amount: a promoted payment has a 0.00 fee."""
 
 
 # --- accounts ---------------------------------------------------------------
@@ -105,6 +107,8 @@ class CustomerOut(BaseModel):
     blocked: bool
     blocked_until: datetime | None
     created_at: datetime
+    wallet_id: UUID
+    """The wallet the money lives in, so register then top up needs no psql."""
 
 
 class SignInIn(BaseModel):
@@ -125,6 +129,7 @@ class SessionOut(BaseModel):
 
     customer_id: UUID
     level: VerificationLevel
+    wallet_id: UUID
     token: str | None = None
     token_note: str = (
         "no session token: this API has no authentication scheme yet, so a caller "
@@ -253,6 +258,19 @@ class RefundOut(BaseModel):
     approved_by: UUID | None
     requested_at: datetime
     decided_at: datetime | None
+
+
+class RefundApproveIn(BaseModel):
+    """Approving a REQUESTED refund: who approved it, and why if they said.
+
+    ``approved_by`` is an admin_users id, the same claim a refund body carries
+    today: nothing authenticates a caller yet (docs/api-gaps.md, gap 1).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    approved_by: UUID
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
 
 
 # --- the state machine's own steps (support tooling) ------------------------
@@ -505,6 +523,33 @@ class BillerPatchIn(AdminActionIn):
 
 class DisableIn(AdminActionIn):
     """Switching a biller or a service off. The reason is what an auditor reads."""
+
+
+class EnableIn(AdminActionIn):
+    """Switching a biller or a service back on (US-07).
+
+    Its own body and its own route rather than ``active`` on a PATCH, so the audit
+    log says which of the two happened - the same reason disabling is its own.
+    """
+
+
+class AgentIn(AdminActionIn):
+    """A new agent: the name and the phone number its commission is paid against."""
+
+    name: str = Field(min_length=1, max_length=100)
+    phone: str = Field(pattern=PHONE_PATTERN)
+
+
+class AgentOut(BaseModel):
+    """One agents row, and the AGENT wallet its commission lands in (US-19)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    phone: str
+    active: bool
+    wallet_id: UUID
 
 
 class FeeRuleIn(BaseModel):

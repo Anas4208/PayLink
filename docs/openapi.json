@@ -1,6 +1,85 @@
 {
   "components": {
     "schemas": {
+      "AgentIn": {
+        "additionalProperties": false,
+        "description": "A new agent: the name and the phone number its commission is paid against.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "title": "Phone",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id",
+          "name",
+          "phone"
+        ],
+        "title": "AgentIn",
+        "type": "object"
+      },
+      "AgentOut": {
+        "description": "One agents row, and the AGENT wallet its commission lands in (US-19).",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          },
+          "wallet_id": {
+            "format": "uuid",
+            "title": "Wallet Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "phone",
+          "active",
+          "wallet_id"
+        ],
+        "title": "AgentOut",
+        "type": "object"
+      },
       "AuditOut": {
         "description": "One audit row: what happened, who claimed to do it, and why.",
         "properties": {
@@ -577,6 +656,11 @@
           "phone": {
             "title": "Phone",
             "type": "string"
+          },
+          "wallet_id": {
+            "format": "uuid",
+            "title": "Wallet Id",
+            "type": "string"
           }
         },
         "required": [
@@ -585,7 +669,8 @@
           "level",
           "blocked",
           "blocked_until",
-          "created_at"
+          "created_at",
+          "wallet_id"
         ],
         "title": "CustomerOut",
         "type": "object"
@@ -735,6 +820,36 @@
           "check_attempts"
         ],
         "title": "DuePaymentOut",
+        "type": "object"
+      },
+      "EnableIn": {
+        "additionalProperties": false,
+        "description": "Switching a biller or a service back on (US-07).\n\nIts own body and its own route rather than ``active`` on a PATCH, so the audit\nlog says which of the two happened - the same reason disabling is its own.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "EnableIn",
         "type": "object"
       },
       "FeeRuleCreateIn": {
@@ -1581,6 +1696,34 @@
         "title": "QuoteOut",
         "type": "object"
       },
+      "RefundApproveIn": {
+        "additionalProperties": false,
+        "description": "Approving a REQUESTED refund: who approved it, and why if they said.\n\n``approved_by`` is an admin_users id, the same claim a refund body carries\ntoday: nothing authenticates a caller yet (docs/api-gaps.md, gap 1).",
+        "properties": {
+          "approved_by": {
+            "format": "uuid",
+            "title": "Approved By",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "approved_by"
+        ],
+        "title": "RefundApproveIn",
+        "type": "object"
+      },
       "RefundIn": {
         "additionalProperties": false,
         "description": "A refund request. ``approved_by`` is what turns a request into a credit.",
@@ -2070,11 +2213,17 @@
             "default": "no session token: this API has no authentication scheme yet, so a caller must be trusted by the network it comes from (docs/api-gaps.md, gap 1)",
             "title": "Token Note",
             "type": "string"
+          },
+          "wallet_id": {
+            "format": "uuid",
+            "title": "Wallet Id",
+            "type": "string"
           }
         },
         "required": [
           "customer_id",
-          "level"
+          "level",
+          "wallet_id"
         ],
         "title": "SessionOut",
         "type": "object"
@@ -2535,6 +2684,59 @@
         ]
       }
     },
+    "/admin/billers/{code}/enable": {
+      "post": {
+        "description": "Switch a biller back on (US-07).\n\nA mistaken disable used to leave a biller off with no way back but psql; this\nis the way back, and the audit row says it was a person who asked.",
+        "operationId": "enable_biller_admin_billers__code__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillerAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Biller",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/billers/{code}/services": {
       "post": {
         "description": "Add a service to a biller, with the fee rule that prices it (US-07, US-24).",
@@ -2714,6 +2916,69 @@
         ]
       }
     },
+    "/admin/billers/{code}/services/{service_id}/enable": {
+      "post": {
+        "description": "Switch a service back on, with the fee rules it already had (US-07).",
+        "operationId": "enable_service_admin_billers__code__services__service_id__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enable Service",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/admin/billers/{code}/services/{service_id}/fee-rules": {
       "post": {
         "description": "Write a fee rule for one service (US-24).\n\nA new rule applies from ``effective_from`` (today when the caller leaves it\nout), so a payment already made keeps the fee it was charged and the next one\nis priced by this rule. A rule the engine would refuse - an unknown kind, a\npromotion with no end - is a 400 here rather than a failed payment later.",
@@ -2830,6 +3095,48 @@
         ]
       }
     },
+    "/agents": {
+      "post": {
+        "description": "Create an agent and the wallet its commission lands in (US-19, US-05).\n\n409 when the phone number already belongs to an agent. The actor is the id the\nbody claims, recorded as a claim (docs/api-gaps.md, gap 1).",
+        "operationId": "create_agents_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/billers": {
       "get": {
         "description": "Every active biller with its active services (US-08).",
@@ -2928,7 +3235,7 @@
     },
     "/customers": {
       "post": {
-        "description": "Register a customer at the basic level, with an empty wallet (US-01).\n\nA registration that arrives a second time with the same password is the same\nperson asking for the account the first copy already created, so it answers\n201 with that account instead of a 409 that reads as \"somebody else has your\nnumber\". A different password for the same phone is still 409 phone_taken.",
+        "description": "Register a customer at the basic level, with an empty wallet (US-01).\n\nA registration that arrives a second time with the same password is the same\nperson asking for the account the first copy already created, so it answers\n201 with that account instead of a 409 that reads as \"somebody else has your\nnumber\". A different password for the same phone is still 409 phone_taken.\n\nThe answer carries the wallet id, so the next step of a demo - a top-up - does\nnot need a query against the database to find it.",
         "operationId": "create_customer_customers_post",
         "requestBody": {
           "content": {
@@ -3024,7 +3331,7 @@
     },
     "/fees/commission": {
       "get": {
-        "description": "40% of the fee. The rate and the rounding live in the fee engine.\n\n``fee`` is annotated, not defaulted, so the Money rules (two decimals, no\nfloat) are applied to the query parameter itself and a bad value is a 400\nrather than a failure inside the route.",
+        "description": "40% of the fee. The rate and the rounding live in the fee engine.\n\n``fee`` is annotated, not defaulted, so the Money rules (two decimals, no\nfloat) are applied to the query parameter itself and a bad value is a 400\nrather than a failure inside the route. It is not negative: a promoted\npayment really does have a 0.00 fee, and 0.00 earns 0.00, but no fee below\nzero exists, so a negative one is refused instead of answered with a negative\ncommission.",
         "operationId": "commission_fees_commission_get",
         "parameters": [
           {
@@ -3191,7 +3498,7 @@
     },
     "/ops/payments/{reference}/outcome": {
       "post": {
-        "description": "Record what a biller said, through the same mapping a callback uses.\n\nThe outcome is applied by ``apply_biller_outcome``, which is the function the\nTopUpNet callback and the re-query pass both go through, so an answer that\narrives by telephone lands in exactly the state a callback would have put it\nin. The core expects to be inside a transaction here, the way ``pay_bill``\ncalls it.",
+        "description": "Record what a biller said, through the same mapping a callback uses.\n\nThe outcome is applied by ``apply_biller_outcome``, which is the function the\nTopUpNet callback and the re-query pass both go through, so an answer that\narrives by telephone lands in exactly the state a callback would have put it\nin. The core expects to be inside a transaction here, the way ``pay_bill``\ncalls it.\n\nThe amount is checked against the payment first, the way the callback path\nchecks it: an answer that names a different amount than the one this payment\nis for is refused, so a mistake on the phone cannot settle a payment on an\namount nobody verified.",
         "operationId": "outcome_ops_payments__reference__outcome_post",
         "parameters": [
           {
@@ -3503,7 +3810,7 @@
     },
     "/payments/quote": {
       "post": {
-        "description": "What this service would charge for this amount (US-09).\n\nThe same three steps a payment runs: the service check, the rule that prices\nit today, and the fee itself. A quote that a payment would refuse is refused\nhere first, with the same status code.",
+        "description": "What this service would charge for this amount (US-09).\n\nThe same three steps a payment runs: the service check, the rule that prices\nit today, and the fee itself. A quote that a payment would refuse is refused\nhere first, with the same status code. The biller's adapter is resolved too,\nbecause a service whose biller has none is a payment that fails after the\nmoney is held: the quote is where that has to be visible.",
         "operationId": "quote_payments_quote_post",
         "requestBody": {
           "content": {
@@ -3724,6 +4031,69 @@
           }
         },
         "summary": "Refund",
+        "tags": [
+          "payments"
+        ]
+      }
+    },
+    "/payments/{reference}/refunds/{refund_id}/approve": {
+      "post": {
+        "description": "Approve a REQUESTED refund: PAID, and the customer wallet is credited (US-30).\n\nThis is the second half of a refund. Before it, a refund was either approved\nas it was requested or never: the only way to approve one was to post it again\nwith ``approved_by``, and that was always refused as over-refunding because the\nrequest counted against itself.",
+        "operationId": "approve_payments__reference__refunds__refund_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference",
+            "required": true,
+            "schema": {
+              "title": "Reference",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "refund_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Refund Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundApproveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve",
         "tags": [
           "payments"
         ]

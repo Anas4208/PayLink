@@ -14,9 +14,10 @@ docs/design/class-diagram.mmd. When a service has several rows,
 select_fee_rule picks the one that prices a payment. Anas's review on 13 Dec,
 revised at his second review, settled the order: a promotion must have an end
 date, a promotion that covers the day wins first, then the later effective_from,
-then the lower fee, and the engine logs an anomaly whenever that last comparison
-is what decides. fee_rules.service_id is NOT NULL, so a row prices one service
-and there is no all-services row to fall back to.
+then the row written most recently, and the lower fee only when two rows were
+written at the same instant; the engine logs an anomaly whenever that last
+comparison is what decides. fee_rules.service_id is NOT NULL, so a row prices one
+service and there is no all-services row to fall back to.
 
 The module is pure. It reads no database, calls no biller, and the date it
 judges a promotion against is passed in. Commission is credited only when a
@@ -265,6 +266,10 @@ class FeeRule:
     promo_end: date | None = None
     service_id: str | None = None
     effective_from: date | None = None
+    # When the row was written. Two rules can start on the same day - the seeded
+    # one and the one an admin writes today - and then the one written later is
+    # the later decision, which is what US-24 asks for.
+    created_at: datetime | None = None
 
     @classmethod
     def from_row(cls, row: Mapping[str, object]) -> FeeRule:
@@ -276,6 +281,7 @@ class FeeRule:
             promo_end=_as_date(row.get("promo_end")),
             service_id=None if row.get("service_id") is None else str(row["service_id"]),
             effective_from=_as_date(row["effective_from"]),
+            created_at=row.get("created_at"),
         )
 
     @property
@@ -360,6 +366,16 @@ def _newest_start(rules: Sequence[FeeRule]) -> list[FeeRule]:
     return [rule for rule in rules if rule.effective_from == latest]
 
 
+def _newest_created(rules: Sequence[FeeRule]) -> list[FeeRule]:
+    """The rows written most recently; a row with no created_at never wins."""
+    latest = max(
+        (rule.created_at for rule in rules if rule.created_at is not None), default=None
+    )
+    if latest is None:
+        return list(rules)
+    return [rule for rule in rules if rule.created_at == latest]
+
+
 def _contents(rule: FeeRule) -> tuple[str, str, str, str, str]:
     """A fixed order over a row's own values, for rows that tie on the fee too."""
     return (
@@ -376,9 +392,11 @@ def _lowest_fee(
 ) -> FeeRule:
     """The cheapest of the rows that tie on the start date, and an anomaly.
 
-    Two rows for one service starting the same day is a data mistake, so the
-    engine charges the lower of the two, which is the one a customer would
-    expect, and logs it for whoever owns the fee table.
+    Two rows for one service written at the same instant is a data mistake, so the
+    engine charges the lower of the two, which is the one a customer would expect,
+    and logs it for whoever owns the fee table. It is the last step of
+    select_fee_rule, after the start date and the row's own created_at have had
+    their say, so it only decides genuinely simultaneous rows.
     """
     ranked = sorted(
         ((quote_fee(amount, rule, today=day).fee, _contents(rule), rule) for rule in rules),
@@ -404,11 +422,13 @@ def select_fee_rule(
 ) -> FeeRule:
     """Which of this service's fee_rules rows prices a payment today.
 
-    Three steps, in order: keep the rows for this service that have started,
+    Four steps, in order: keep the rows for this service that have started,
     prefer a promotion that covers the day, take the latest effective_from among
-    what is left. If more than one row survives that, the lower fee wins and the
-    engine logs an anomaly, because two rows for one service starting the same
-    day is a data mistake someone should look at. Rows that tie on the fee as
+    what is left, and when several rows still tie, the one written last. Only
+    rows written at the same instant are settled by the lower fee, which is the
+    data mistake the engine logs an anomaly about: two rules for one service
+    starting the same day are normal when an admin changes a fee today (US-24),
+    and the newer decision is the one that applies. Rows that tie on the fee as
     well are settled by a fixed order over their contents, so the answer never
     depends on the order they arrive in.
 
@@ -423,7 +443,10 @@ def select_fee_rule(
     newest = _newest_start(pool)
     if len(newest) == 1:
         return newest[0]
-    return _lowest_fee(newest, amount=amount, day=day, service_id=service_id)
+    written = _newest_created(newest)
+    if len(written) == 1:
+        return written[0]
+    return _lowest_fee(written, amount=amount, day=day, service_id=service_id)
 
 
 def fee_for_service(

@@ -234,3 +234,97 @@ def test_a_hold_with_money_moves_it_from_available_to_held(
     assert response.json()["state"] == "FUNDS_HELD"
     assert ledger_balance(conn, seeded.customer_wallet, "AVAILABLE") == Decimal("500.00") - TOTAL
     assert ledger_balance(conn, seeded.customer_wallet, "HELD") == TOTAL
+
+
+# --- approving a refund (US-30) ---------------------------------------------
+#
+# A refund was either approved as it was requested or never. The only way to
+# approve one was to post it again with approved_by, and that was always refused
+# as over-refunding: `_refunded_total` counted the REQUESTED row against the same
+# cap. There was no approve route either, so the second half of US-30 did not
+# exist.
+
+
+def test_a_requested_refund_can_be_approved_and_pays_the_wallet(
+    wired, conn, seeded, make_payment, client
+):
+    make_payment(state="COMPLETED")
+    before = ledger_balance(conn, seeded.customer_wallet, "AVAILABLE")
+    requested = client.post(f"{URL}/{REFERENCE}/refund", json={"reason": "asked by phone"})
+    assert requested.status_code == 201
+    refund = requested.json()
+    assert refund["status"] == "REQUESTED"
+
+    response = client.post(
+        f"{URL}/{REFERENCE}/refunds/{refund['id']}/approve",
+        json={"approved_by": str(seeded.admin_id), "reason": "support approved it"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "PAID"
+    assert body["amount"] == str(AMOUNT)
+    assert body["approved_by"] == str(seeded.admin_id)
+    assert body["decided_at"] is not None
+    assert ledger_balance(conn, seeded.customer_wallet, "AVAILABLE") == before + AMOUNT
+    assert count(conn, "refunds") == 1
+
+
+def test_a_refund_cannot_be_approved_twice(wired, conn, seeded, make_payment, client):
+    make_payment(state="COMPLETED")
+    before = ledger_balance(conn, seeded.customer_wallet, "AVAILABLE")
+    refund_id = client.post(
+        f"{URL}/{REFERENCE}/refund", json={"reason": "asked by phone"}
+    ).json()["id"]
+    approve = {"approved_by": str(seeded.admin_id)}
+    assert client.post(f"{URL}/{REFERENCE}/refunds/{refund_id}/approve", json=approve).status_code == 200
+
+    second = client.post(f"{URL}/{REFERENCE}/refunds/{refund_id}/approve", json=approve)
+
+    assert second.status_code == 409
+    assert second.json()["error"] == "invalid_transition"
+    assert ledger_balance(conn, seeded.customer_wallet, "AVAILABLE") == before + AMOUNT
+
+
+def test_a_second_refund_past_the_payment_is_still_refused(
+    wired, conn, seeded, make_payment, client
+):
+    """The cap still holds: two requests for the same money cannot both be paid."""
+    make_payment(state="COMPLETED")
+    assert client.post(
+        f"{URL}/{REFERENCE}/refund", json={"reason": "one"}
+    ).status_code == 201
+
+    second = client.post(f"{URL}/{REFERENCE}/refund", json={"reason": "two"})
+
+    assert second.status_code == 400
+    assert second.json()["error"] == "invalid_request"
+    # The refusal says where to approve the request that is already there.
+    assert "REQUESTED" in second.json()["detail"]
+
+
+def test_approving_a_refund_that_does_not_exist_is_404(wired, conn, seeded, make_payment, client):
+    make_payment(state="COMPLETED")
+
+    response = client.post(
+        f"{URL}/{REFERENCE}/refunds/00000000-0000-0000-0000-000000000000/approve",
+        json={"approved_by": str(seeded.admin_id)},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"] == "not_found"
+
+
+def test_an_approver_that_is_not_an_admin_is_404(wired, conn, seeded, make_payment, client):
+    make_payment(state="COMPLETED")
+    refund_id = client.post(
+        f"{URL}/{REFERENCE}/refund", json={"reason": "asked by phone"}
+    ).json()["id"]
+
+    response = client.post(
+        f"{URL}/{REFERENCE}/refunds/{refund_id}/approve",
+        json={"approved_by": "00000000-0000-0000-0000-000000000000"},
+    )
+
+    assert response.status_code == 404
+    assert ledger_balance(conn, seeded.customer_wallet, "AVAILABLE") == Decimal("0.00")

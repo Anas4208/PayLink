@@ -12,6 +12,7 @@ import hashlib
 import json
 from decimal import Decimal
 from typing import Annotated
+from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Header, Response
@@ -27,6 +28,7 @@ from src.api.schemas import (
     PaymentOut,
     QuoteIn,
     QuoteOut,
+    RefundApproveIn,
     RefundIn,
     RefundOut,
 )
@@ -34,6 +36,7 @@ from src.billers.interface import DEFAULT_DEADLINE_SECONDS
 from src.billers.registry import build_biller
 from src.core.fees import quote_fee, select_fee_rule
 from src.core.payments import (
+    approve_refund,
     create_payment,
     fee_rules_for_service,
     get_payment_history,
@@ -114,8 +117,11 @@ def quote(payload: QuoteIn, conn: psycopg.Connection = Connection) -> QuoteOut:
 
     The same three steps a payment runs: the service check, the rule that prices
     it today, and the fee itself. A quote that a payment would refuse is refused
-    here first, with the same status code.
+    here first, with the same status code. The biller's adapter is resolved too,
+    because a service whose biller has none is a payment that fails after the
+    money is held: the quote is where that has to be visible.
     """
+    biller_for_service(conn, payload.service_id)
     require_service(conn, payload.service_id, payload.amount)
     rule = select_fee_rule(
         fee_rules_for_service(conn, payload.service_id),
@@ -190,6 +196,32 @@ def refund(
             reason=payload.reason,
             amount=payload.amount,
             approved_by=payload.approved_by,
+        )
+    )
+
+
+@router.post("/{reference}/refunds/{refund_id}/approve", response_model=RefundOut)
+def approve(
+    reference: str,
+    refund_id: UUID,
+    payload: RefundApproveIn,
+    conn: psycopg.Connection = Connection,
+) -> RefundOut:
+    """Approve a REQUESTED refund: PAID, and the customer wallet is credited (US-30).
+
+    This is the second half of a refund. Before it, a refund was either approved
+    as it was requested or never: the only way to approve one was to post it again
+    with ``approved_by``, and that was always refused as over-refunding because the
+    request counted against itself.
+    """
+    payment = payment_at(conn, reference)
+    return RefundOut.model_validate(
+        approve_refund(
+            conn,
+            payment.id,
+            refund_id,
+            approved_by=payload.approved_by,
+            reason=payload.reason,
         )
     )
 
