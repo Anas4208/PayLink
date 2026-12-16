@@ -115,14 +115,18 @@ Needed: a `settlement` module that reads the file and returns the three differen
 lists (in the file but not Completed, Completed but not in the file, amount
 mismatch).
 
-### Gap 6: notifications are not persisted
+### Gap 6: notifications are not persisted (closed by the broker step)
 
-`Notifier` keeps its `Delivery` records in a list on the instance, in one process,
-so `GET /notifications/deliveries` shows what this worker sent and nothing else.
-There is no table for a delivery.
+`Notifier` kept its `Delivery` records in a list on the instance, in one process,
+so `GET /notifications/deliveries` showed what this worker sent and nothing else.
 
-Needed: a deliveries table and `notifications.record(conn, ...)` /
-`notifications.recent(conn, limit=...)`.
+Closed: `db/migrations/0003_notification_deliveries.sql` adds the table and the
+notification worker writes every message to it before the first attempt and after
+the last one (`src/notifications/store.py`). What remains is the route:
+`GET /notifications/deliveries` still reads the in-process notifier, so in the
+stack it reports nothing while the table holds the real record. The route needs a
+new contract test before it can be pointed at the table; see
+[docs/message-broker.md](message-broker.md#what-is-still-in-process-and-why).
 
 ### Gap 7: no limits and no velocity rule (US-20, US-21)
 
