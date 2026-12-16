@@ -1,0 +1,21 @@
+# NetCo's mock biller service: a daily batch of CSV, answered by a result file.
+#
+# One Dockerfile per runnable component (brief, technical requirements), so this
+# image runs exactly one thing: python -m mock_billers.netco.
+#
+# Its two CSV files live in MOCK_NETCO_DIR, a volume in docker-compose.yml, so a
+# batch survives the container being recreated.
+
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY requirements-mock-billers.txt .
+RUN pip install --no-cache-dir -r requirements-mock-billers.txt
+
+COPY mock_billers ./mock_billers
+
+ENV MOCK_BILLER_PORT=8104
+EXPOSE 8104
+
+CMD ["python", "-m", "mock_billers.netco"]

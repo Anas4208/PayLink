@@ -18,15 +18,30 @@ services:
       # the notifications service consumes it. Unset means the message stays
       # inside this container, which is why Compose always sets it.
       PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
-      # Read by src/billers/registry.py. What a mock biller knows - the payment
-      # it took and the answer it will give later - lives in this directory, and
-      # the reconciliation worker mounts the same one: the API takes the payment
-      # and the worker runs the 1/5/15 minute retry, so the second process has to
-      # find what the first one wrote.
+      # Read by src/billers/registry.py. With the in-process transport (the
+      # default, and what the test suite uses) what a mock biller knows - the
+      # payment it took and the answer it will give later - lives in this
+      # directory, and the reconciliation worker mounts the same one: the API
+      # takes the payment and the worker runs the 1/5/15 minute retry, so the
+      # second process has to find what the first one wrote. With the HTTP
+      # transport this stack uses, that memory is inside the biller containers
+      # and this directory is only used if the transport is set back.
       PAYLINK_BILLER_STATE_DIR: /var/lib/paylink/billers
+      # Read by src/billers/registry.py and src/billers/remote.py. The brief asks
+      # for a compose file that starts the application, the database and the mock
+      # billers, so the app pays through the biller containers over HTTP and not
+      # through the fakes inside its own process. Set it back to in_process and
+      # the app uses the fakes again: both transports answer alike, so nothing
+      # else changes. One address per biller, at the port that service listens on.
+      PAYLINK_BILLER_TRANSPORT: http
+      PAYLINK_ELECTROCO_URL: http://electroco:8101
+      PAYLINK_AQUACO_URL: http://aquaco:8102
+      PAYLINK_TOPUPNET_URL: http://topupnet:8103
+      PAYLINK_NETCO_URL: http://netco:8104
       # Read by src/api/callback_delivery.py. The asynchronous billers' callbacks
       # are posted to the app's own route at the app's own address in this
-      # container, which is what a real biller would do.
+      # container, which is what a real biller would do. With the HTTP transport
+      # the biller container posts them instead, to the app service's address.
       PAYLINK_CALLBACK_BASE_URL: http://127.0.0.1:8000
 
     volumes:
@@ -40,6 +55,16 @@ services:
       migrate:
         condition: service_completed_successfully
       broker:
+        condition: service_healthy
+      # The billers this stack pays through, so `docker compose up` on a fresh
+      # clone is a stack that can take a payment straight away.
+      electroco:
+        condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
+        condition: service_healthy
+      netco:
         condition: service_healthy
 
   # One-shot: applies db/migrations, then db/seeds, then exits 0. Re-running it
@@ -125,9 +150,18 @@ services:
       PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
       PAYLINK_POLL_INTERVAL_SECONDS: ${PAYLINK_POLL_INTERVAL_SECONDS:-60}
       PAYLINK_POLL_LIMIT: ${PAYLINK_POLL_LIMIT:-100}
-      # The same directory the app writes: this is the process that re-queries a
-      # payment the biller left unanswered, and the answer comes from the state
-      # the app's request created.
+      # The same transport and the same biller addresses as the app: this is the
+      # process that re-queries a payment a biller left unanswered, and it has to
+      # reach the biller that took the payment, not a fake in its own process.
+      PAYLINK_BILLER_TRANSPORT: http
+      PAYLINK_ELECTROCO_URL: http://electroco:8101
+      PAYLINK_AQUACO_URL: http://aquaco:8102
+      PAYLINK_TOPUPNET_URL: http://topupnet:8103
+      PAYLINK_NETCO_URL: http://netco:8104
+      # With the in-process transport, the same directory the app writes: this is
+      # the process that re-queries a payment a biller left unanswered, and the
+      # answer comes from the state the app's request created. With the HTTP
+      # transport this stack uses, the biller container holds that state instead.
       PAYLINK_BILLER_STATE_DIR: /var/lib/paylink/billers
 
     volumes:
@@ -140,7 +174,119 @@ services:
         condition: service_completed_successfully
       broker:
         condition: service_healthy
+      # It re-queries the same billers the app pays through.
+      electroco:
+        condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
+        condition: service_healthy
+      netco:
+        condition: service_healthy
 
+    restart: unless-stopped
+
+  # --- the mock billers -----------------------------------------------------
+  # One service per biller, one image per biller, one Dockerfile per biller: the
+  # four billers the catalogue has, each speaking the protocol the brief gives it.
+  # Each is the biller's side of the wire and nothing else - no database, no
+  # knowledge of PayLink's payments - so each image is small and starts in a
+  # second. The app and the reconciliation worker reach them by service name, and
+  # their modes are the failure modes the hard cases depend on.
+  electroco:
+    build:
+      context: .
+      dockerfile: Dockerfile.electroco
+    image: paylink-electroco
+    ports:
+      - "8101:8101"
+    environment:
+      # normal | slow | slow_refuse. slow takes MOCK_ELECTROCO_SLOW_SECONDS to
+      # answer, which is longer than the core's 10 s deadline (hard case 2).
+      MOCK_ELECTROCO_MODE: ${MOCK_ELECTROCO_MODE:-normal}
+      MOCK_ELECTROCO_SLOW_SECONDS: ${MOCK_ELECTROCO_SLOW_SECONDS:-12}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8101/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  aquaco:
+    build:
+      context: .
+      dockerfile: Dockerfile.aquaco
+    image: paylink-aquaco
+    ports:
+      - "8102:8102"
+    environment:
+      # normal | refuse. Either way it refuses an amount above the bill.
+      MOCK_AQUACO_MODE: ${MOCK_AQUACO_MODE:-normal}
+      # The slower biller on purpose, still well inside the 10 s deadline.
+      MOCK_AQUACO_DELAY_SECONDS: ${MOCK_AQUACO_DELAY_SECONDS:-0.25}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  topupnet:
+    build:
+      context: .
+      dockerfile: Dockerfile.topupnet
+    image: paylink-topupnet
+    ports:
+      - "8103:8103"
+    environment:
+      # normal | duplicate_callback: the same callback arrives twice (hard case 6).
+      MOCK_TOPUPNET_MODE: ${MOCK_TOPUPNET_MODE:-normal}
+      MOCK_TOPUPNET_CALLBACK_SECONDS: ${MOCK_TOPUPNET_CALLBACK_SECONDS:-1}
+      # Where this biller posts its callback: the app's own route, at the app's
+      # own address on this network. The biller delivers the answer and the app
+      # does not hand its own callbacks to itself, which is what a real TopUpNet
+      # does too.
+      PAYLINK_APP_CALLBACK_URL: http://app:8000/billers/topupnet/callback
+      # The secret the app verifies with. Empty means nothing can be signed, so
+      # no callback is posted and the payment stays PENDING.
+      PAYLINK_TOPUPNET_CALLBACK_SECRET: ${PAYLINK_TOPUPNET_CALLBACK_SECRET:-}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  netco:
+    build:
+      context: .
+      dockerfile: Dockerfile.netco
+    image: paylink-netco
+    ports:
+      - "8104:8104"
+    environment:
+      # normal | refuse: the batch result says FAILED instead of SUCCESS.
+      MOCK_NETCO_MODE: ${MOCK_NETCO_MODE:-normal}
+      # How long this mock pretends the overnight batch takes. A stack that had to
+      # wait until tomorrow to show a settled payment would show nothing.
+      MOCK_NETCO_SETTLE_SECONDS: ${MOCK_NETCO_SETTLE_SECONDS:-2}
+      MOCK_NETCO_DIR: /var/lib/paylink/netco
+    volumes:
+      # The two CSV files are the biller's memory: a batch survives the container.
+      - paylink-netco:/var/lib/paylink/netco
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8104/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
   db:
@@ -163,5 +309,7 @@ services:
 volumes:
   paylink-db:
   paylink-broker:
-  # What the mock billers know, shared by the app and the reconciliation worker.
+  # What the in-process mock billers know, shared by the app and the worker.
   paylink-billers:
+  # NetCo's batch files: payments-YYYY-MM-DD.csv and results-YYYY-MM-DD.csv.
+  paylink-netco:
