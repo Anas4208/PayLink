@@ -35,6 +35,7 @@ from src.api.schemas import (
     BillerIn,
     BillerPatchIn,
     DisableIn,
+    EnableIn,
     FeeRuleCreateIn,
     FeeRuleIn,
     FeeRuleOut,
@@ -112,6 +113,20 @@ def disable_biller(
     )
 
 
+@router.post("/billers/{code}/enable", response_model=BillerAdminOut)
+def enable_biller(
+    code: str, payload: EnableIn, conn: psycopg.Connection = Connection
+) -> BillerAdminOut:
+    """Switch a biller back on (US-07).
+
+    A mistaken disable used to leave a biller off with no way back but psql; this
+    is the way back, and the audit row says it was a person who asked.
+    """
+    return BillerAdminOut.model_validate(
+        catalogue.enable_biller(conn, code, actor=actor_of(payload), reason=payload.reason)
+    )
+
+
 # --- services ---------------------------------------------------------------
 
 
@@ -168,6 +183,21 @@ def disable_service(
     """Switch a service off. Its fee rules stay: nothing prices a switched-off service."""
     return ServiceAdminOut.model_validate(
         catalogue.disable_service(
+            conn, code, service_id, actor=actor_of(payload), reason=payload.reason
+        )
+    )
+
+
+@router.post("/billers/{code}/services/{service_id}/enable", response_model=ServiceAdminOut)
+def enable_service(
+    code: str,
+    service_id: UUID,
+    payload: EnableIn,
+    conn: psycopg.Connection = Connection,
+) -> ServiceAdminOut:
+    """Switch a service back on, with the fee rules it already had (US-07)."""
+    return ServiceAdminOut.model_validate(
+        catalogue.enable_service(
             conn, code, service_id, actor=actor_of(payload), reason=payload.reason
         )
     )

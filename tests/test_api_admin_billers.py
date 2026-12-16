@@ -432,3 +432,56 @@ def test_a_rule_dated_tomorrow_still_leaves_todays_price_alone(conn, seeded, cli
 
     assert response.status_code == 201, response.text
     assert client.post("/payments/quote", json=quote).json()["fee"] == "2.50"
+
+
+# --- switching a biller or a service back on (US-07) ------------------------
+#
+# Disabling had no undo: one mistaken disable during a demo left a biller off with
+# no way back but psql.
+
+
+def test_an_admin_turns_a_disabled_biller_back_on(conn, seeded, client):
+    assert client.post(
+        f"{BILLERS}/ELECTROCO/disable",
+        json={"actor_id": "admin.one@paylink.test", "reason": "by mistake"},
+    ).status_code == 200
+    assert "ELECTROCO" not in {b["code"] for b in client.get("/billers").json()}
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/enable",
+        json={"actor_id": "admin.two@paylink.test", "reason": "that was a mistake"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is True
+    assert "ELECTROCO" in {b["code"] for b in client.get("/billers").json()}
+    row = audit_rows(client, action="BILLER_ENABLED")[0]
+    assert row["before_state"]["active"] is False
+    assert row["after_state"]["active"] is True
+
+
+def test_an_admin_turns_a_disabled_service_back_on(conn, seeded, client):
+    assert client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/disable",
+        json={"actor_id": "admin.one@paylink.test", "reason": "by mistake"},
+    ).status_code == 200
+
+    response = client.post(
+        f"{BILLERS}/ELECTROCO/services/{seeded.electroco_service_id}/enable",
+        json={"actor_id": "admin.two@paylink.test", "reason": "that was a mistake"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is True
+    catalogue = {b["code"]: b for b in client.get("/billers").json()}
+    assert [s["name"] for s in catalogue["ELECTROCO"]["services"]] == ["Electricity"]
+    assert audit_rows(client, action="SERVICE_ENABLED")
+
+
+def test_enabling_a_biller_that_is_already_on_changes_nothing(conn, seeded, client):
+    """Idempotent, and still audited: the log says who asked and when."""
+    response = client.post(f"{BILLERS}/ELECTROCO/enable", json={"actor_id": "admin"})
+
+    assert response.status_code == 200
+    assert response.json()["active"] is True
+    assert audit_rows(client, action="BILLER_ENABLED")

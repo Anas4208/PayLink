@@ -346,6 +346,39 @@ def disable_biller(
     return _admin_biller(row)
 
 
+def enable_biller(
+    conn: psycopg.Connection, code: str, *, actor: audit.Actor, reason: str | None = None
+) -> AdminBiller:
+    """Switch a biller back on, the way disable_biller switches it off.
+
+    Its own route and its own audit action rather than ``active`` on a PATCH, so
+    the log says which of the two happened. Idempotent: switching on a biller that
+    is already on changes nothing and still writes the row.
+
+    Raises NotFoundError.
+    """
+    with conn.transaction():
+        before = _fetch_biller(conn, code, lock=True)
+        row = conn.execute(
+            f"UPDATE billers SET active = true WHERE id = %s "
+            f"RETURNING {BILLER_ADMIN_COLUMNS}",
+            (before["id"],),
+        ).fetchone()
+        columns = BILLER_ADMIN_COLUMNS.split(", ")
+        row = dict(zip(columns, row, strict=True))
+        audit.record(
+            conn,
+            actor=actor,
+            action="BILLER_ENABLED",
+            entity_type="BILLER",
+            entity_id=code,
+            before=_biller_state(before),
+            after=_biller_state(row),
+            reason=reason,
+        )
+    return _admin_biller(row)
+
+
 def create_service(
     conn: psycopg.Connection,
     biller_code: str,
@@ -478,6 +511,42 @@ def disable_service(
             conn,
             actor=actor,
             action="SERVICE_DISABLED",
+            entity_type="SERVICE",
+            entity_id=row["id"],
+            before=_service_state(before),
+            after=_service_state(row),
+            reason=reason,
+        )
+    return _admin_service(row, biller_code)
+
+
+def enable_service(
+    conn: psycopg.Connection,
+    biller_code: str,
+    service_id: UUID,
+    *,
+    actor: audit.Actor,
+    reason: str | None = None,
+) -> AdminService:
+    """Switch a service back on, so the catalogue offers it and it can be paid again.
+
+    Idempotent, and audited as its own action (US-07).
+
+    Raises NotFoundError.
+    """
+    with conn.transaction():
+        before = _fetch_service(conn, biller_code, service_id, lock=True)
+        row = conn.execute(
+            f"UPDATE biller_services SET active = true WHERE id = %s "
+            f"RETURNING {SERVICE_ADMIN_COLUMNS}",
+            (before["id"],),
+        ).fetchone()
+        columns = SERVICE_ADMIN_COLUMNS.split(", ")
+        row = dict(zip(columns, row, strict=True))
+        audit.record(
+            conn,
+            actor=actor,
+            action="SERVICE_ENABLED",
             entity_type="SERVICE",
             entity_id=row["id"],
             before=_service_state(before),
