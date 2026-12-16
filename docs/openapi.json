@@ -1331,7 +1331,8 @@
         "description": "The messages this system sends: one value per thing a customer is told.",
         "enum": [
           "payment_processing",
-          "payment_completed"
+          "payment_completed",
+          "payment_failed"
         ],
         "title": "Template",
         "type": "string"

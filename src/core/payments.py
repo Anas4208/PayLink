@@ -62,6 +62,7 @@ from src.notifications import (
     Notifier,
     default_notifier,
     payment_completed,
+    payment_failed,
     payment_processing,
 )
 
@@ -1027,21 +1028,45 @@ def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:
     return row["phone"]
 
 
+def _biller_name(conn: psycopg.Connection, service_id: UUID) -> str:
+    """The provider's name as the customer knows it, for a message about its bill.
+
+    A message that says "the biller refused" leaves the customer asking which
+    one, so the name comes from the service the payment was for.
+    """
+    row = _fetchone(
+        conn,
+        "SELECT b.name FROM biller_services s JOIN billers b ON b.id = s.biller_id "
+        "WHERE s.id = %s",
+        (service_id,),
+    )
+    return row["name"] if row is not None else "your biller"
+
+
 def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
     """What this payment needs the customer to hear, or nothing.
 
-    Two states are worth a message: COMPLETED gets the receipt (section 2.2 step
-    8) and UNKNOWN is told it is being processed (section 2.7 case 2). Anything
-    else, including a rejection, is silent for now.
+    Three states are worth a message: COMPLETED gets the receipt (section 2.2
+    step 8), UNKNOWN is told it is being processed (section 2.7 case 2), and
+    REFUNDED is told the biller refused it, why, and that the money is back
+    (US-13, US-16). A payment only reaches REFUNDED from FAILED, which is the
+    refusal and the released hold: refund_payment leaves a COMPLETED payment
+    COMPLETED. Anything else is silent.
 
     Built inside the payment's transaction, because it needs the customer's
-    phone, and sent outside it, because a provider must never hold a transaction
-    open.
+    phone and the biller's name, and sent outside it, because a provider must
+    never hold a transaction open.
     """
     if payment.state is PaymentState.COMPLETED:
         return payment_completed(payment, to=_customer_phone(conn, payment.customer_id))
     if payment.state is PaymentState.UNKNOWN:
         return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
+    if payment.state is PaymentState.REFUNDED:
+        return payment_failed(
+            payment,
+            to=_customer_phone(conn, payment.customer_id),
+            biller=_biller_name(conn, payment.service_id),
+        )
     return None
 
 

@@ -30,6 +30,7 @@ class Template(str, Enum):
 
     PAYMENT_PROCESSING = "payment_processing"
     PAYMENT_COMPLETED = "payment_completed"
+    PAYMENT_FAILED = "payment_failed"
 
 
 class DeliveryStatus(str, Enum):
