@@ -7,7 +7,8 @@
 # service has no database, no test runner and no coverage tooling, and a small
 # image is a fast start, which is what `docker compose up` waits for.
 
-FROM python:3.13-slim
+# Base image from AWS ECR Public: Docker Hub rate-limits the GitHub runner IPs.
+FROM public.ecr.aws/docker/library/python:3.13-slim
 
 WORKDIR /app
 

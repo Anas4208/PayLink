@@ -6,7 +6,8 @@
 # Its two CSV files live in MOCK_NETCO_DIR, a volume in docker-compose.yml, so a
 # batch survives the container being recreated.
 
-FROM python:3.13-slim
+# Base image from AWS ECR Public: Docker Hub rate-limits the GitHub runner IPs.
+FROM public.ecr.aws/docker/library/python:3.13-slim
 
 WORKDIR /app
 
