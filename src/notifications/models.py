@@ -31,6 +31,10 @@ class Template(str, Enum):
     PAYMENT_PROCESSING = "payment_processing"
     PAYMENT_COMPLETED = "payment_completed"
     PAYMENT_FAILED = "payment_failed"
+    # A payment refused before it was made: over a limit, too fast, or from a
+    # blocked account. It is its own template because there is no payment to
+    # point at and nothing was held, so the wording must not promise a refund.
+    PAYMENT_REFUSED = "payment_refused"
 
 
 class DeliveryStatus(str, Enum):
