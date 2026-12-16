@@ -25,6 +25,22 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
+      # Same broker and credentials as docker-compose.yml, so the AMQP test that
+      # passes here is the one that runs in the stack. Without this service
+      # tests/test_broker_amqp.py skips, and the "no skips" step below fails.
+      rabbitmq:
+        image: rabbitmq:3.13
+        env:
+          RABBITMQ_DEFAULT_USER: paylink
+          RABBITMQ_DEFAULT_PASS: paylink
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       POSTGRES_DB: paylink
       POSTGRES_USER: paylink
@@ -35,6 +51,9 @@ jobs:
       # The database the tests use. Without it every test in conftest.py skips
       # with a reason, which is how this job used to report 27 tests "passing".
       PAYLINK_TEST_DATABASE_URL: postgresql://paylink:paylink@localhost:5432/paylink
+      # The broker the AMQP test talks to. tests/test_broker_amqp.py skips with
+      # the reason when this is unset; the job sets it, so a skip fails the run.
+      PAYLINK_TEST_BROKER_URL: amqp://paylink:paylink@localhost:5672/
 
     steps:
       - uses: actions/checkout@v4
@@ -129,5 +148,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build the Docker image
+      # Every runnable component has its own Dockerfile, so every one of them
+      # has to build: a broken worker image is a stack that starts and never
+      # delivers a notification.
+      - name: Build the app image
         run: docker build -t paylink .
+
+      - name: Build the notification worker image
+        run: docker build -f Dockerfile.notifications -t paylink-notifications .
+
+      - name: Build the reconciliation worker image
+        run: docker build -f Dockerfile.reconciliation -t paylink-reconciliation .

@@ -8,9 +8,10 @@
 #
 # A deploy is six steps, and the last one is the reason this script exists:
 #
-#   1. Build the image for the commit being deployed and tag it with that
-#      commit: paylink:<sha>, never `latest`. A tag that names the commit is
-#      what makes a rollback possible: the previous image is still on the
+#   1. Build every runnable component's image for the commit being deployed and
+#      tag each with that commit: paylink:<sha>, paylink-notifications:<sha>,
+#      paylink-reconciliation:<sha>, never `latest`. A tag that names the commit
+#      is what makes a rollback possible: the previous images are still on the
 #      machine, so going back is a swap, not a rebuild from source that has
 #      moved on since.
 #   2. Start the database and wait until it reports healthy.
@@ -39,6 +40,27 @@ COMPOSE_FILES=(-f docker-compose.yml -f docker-compose.deploy.yml)
 # commit the deploy is currently working with.
 COMPOSE_SHA=""
 compose() { PAYLINK_SHA=$COMPOSE_SHA docker compose "${COMPOSE_FILES[@]}" "$@"; }
+
+# Every runnable component has its own Dockerfile and its own image (the brief
+# asks for one Dockerfile per component), so a deploy builds and tags all of
+# them, and a rollback has to put all of them back. The list is what preflight
+# checks and what build_image builds: add a component here and the rest follows.
+IMAGES=(paylink paylink-notifications paylink-reconciliation)
+
+# A function, not an associative array: macOS still ships bash 3.2, where
+# `declare -A` does not exist, and a teammate deploying from a Mac has to get the
+# same behaviour as CI.
+dockerfile_for() {
+	case "$1" in
+	paylink) printf 'Dockerfile' ;;
+	paylink-notifications) printf 'Dockerfile.notifications' ;;
+	paylink-reconciliation) printf 'Dockerfile.reconciliation' ;;
+	*) die "no Dockerfile is registered for image $1" ;;
+	esac
+}
+# The services those images run as, for the check that the stack is really on the
+# image this deploy built.
+SERVICES=(app notifications reconciliation)
 
 STATE_DIR=$ROOT/.deploy
 LIVE_FILE=$STATE_DIR/live_sha
@@ -100,17 +122,25 @@ preflight() {
 	if [ -f "$LIVE_FILE" ]; then
 		PREVIOUS_SHA=$(tr -d '[:space:]' <"$LIVE_FILE")
 	fi
-	if [ -n "$PREVIOUS_SHA" ] && ! docker image inspect "paylink:$PREVIOUS_SHA" >/dev/null 2>&1; then
-		die "the live commit $(short "$PREVIOUS_SHA") has no image here (paylink:$PREVIOUS_SHA is missing), so a failed deploy could not be rolled back. Rebuild it (git checkout $PREVIOUS_SHA && ./scripts/deploy.sh), or remove .deploy/live_sha if this machine is starting over."
+	if [ -n "$PREVIOUS_SHA" ]; then
+		local name
+		for name in "${IMAGES[@]}"; do
+			docker image inspect "$name:$PREVIOUS_SHA" >/dev/null 2>&1 ||
+				die "the live commit $(short "$PREVIOUS_SHA") has no $name image here ($name:$PREVIOUS_SHA is missing), so a failed deploy could not be rolled back. Rebuild it (git checkout $PREVIOUS_SHA && ./scripts/deploy.sh), or remove .deploy/live_sha if this machine is starting over."
+		done
 	fi
 }
 
 build_image() {
-	step "build paylink:$(short "$SHA") from commit $(short "$SHA") on $BRANCH"
-	docker build \
-		--label "org.opencontainers.image.revision=$SHA" \
-		--label "org.opencontainers.image.title=paylink" \
-		-t "paylink:$SHA" .
+	step "build every image from commit $(short "$SHA") on $BRANCH"
+	local name
+	for name in "${IMAGES[@]}"; do
+		docker build \
+			--label "org.opencontainers.image.revision=$SHA" \
+			--label "org.opencontainers.image.title=$name" \
+			-f "$(dockerfile_for "$name")" \
+			-t "$name:$SHA" .
+	done
 }
 
 start_db() {
@@ -129,21 +159,30 @@ start_app() {
 }
 
 # The health endpoint is the same in every version, so a healthy answer alone
-# does not say which image answered it. This does: the container that holds the
-# published port has to be running the image this deploy built.
+# does not say which image answered it. This does: every container this deploy
+# started has to be running the image it built. The two workers are checked as
+# well as the app, because a worker left on an old image is a notification that
+# goes out from the code that was replaced.
 assert_running_image() {
-	local cid image
-	cid=$(compose ps -q app)
-	if [ -z "$cid" ]; then
-		warn "no app container is running"
-		return 1
-	fi
-	image=$(docker inspect --format '{{.Config.Image}}' "$cid")
-	if [ "$image" != "paylink:$1" ]; then
-		warn "the app container is running $image, not paylink:$1"
-		return 1
-	fi
-	say "running image: $image"
+	local sha=$1 service name cid image
+	for service in "${SERVICES[@]}"; do
+		case "$service" in
+		app) name=paylink ;;
+		notifications) name=paylink-notifications ;;
+		reconciliation) name=paylink-reconciliation ;;
+		esac
+		cid=$(compose ps -q "$service")
+		if [ -z "$cid" ]; then
+			warn "no $service container is running"
+			return 1
+		fi
+		image=$(docker inspect --format '{{.Config.Image}}' "$cid")
+		if [ "$image" != "$name:$sha" ]; then
+			warn "the $service container is running $image, not $name:$sha"
+			return 1
+		fi
+		say "running image: $image ($service)"
+	done
 }
 
 poll_health() {
@@ -247,7 +286,9 @@ main() {
 		record_success
 		step "deployed"
 		say "commit   $SHA ($BRANCH)"
-		say "image    paylink:$SHA"
+		local name tags=""
+		for name in "${IMAGES[@]}"; do tags="$tags $name:$SHA"; done
+		say "images  $tags"
 		say "health   $HEALTH_URL -> {\"status\":\"UP\"}"
 		say "recorded $LIVE_FILE, the image the next deploy rolls back to"
 		exit 0
