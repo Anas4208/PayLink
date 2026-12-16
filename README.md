@@ -1,6 +1,6 @@
 # PayLink
 
-PayLink is a backend API for paying bills (electricity, water, mobile credit, internet) from one wallet. Stack: Python 3.13, FastAPI, PostgreSQL 16, Docker Compose, GitHub Actions.
+PayLink is a backend API for paying bills (electricity, water, mobile credit, internet) from one wallet. Stack: Python 3.13, FastAPI, PostgreSQL 16, RabbitMQ, Docker Compose, GitHub Actions.
 
 This is Phase 2. The app exposes a health check and the TopUpNet callback, and the money core and its schema live in `src/core/payments.py` and `db/migrations`.
 
@@ -22,6 +22,16 @@ curl http://localhost:8000/health
 Expected response: `{"status":"UP"}`
 
 API docs (Swagger UI): http://localhost:8000/docs
+
+`docker compose up --build` starts six services: `db`, the one-shot `migrate`,
+the `broker` (RabbitMQ), `app`, and the two workers, `notifications` and
+`reconciliation`. The notification worker and the reconciliation worker are
+separate processes because the work they do has to outlive the API; see
+[Notifications and reconciliation through a broker](#notifications-and-reconciliation-through-a-broker).
+
+The queue itself is visible while the stack runs: http://localhost:15672,
+`paylink` / `paylink`. That is a development credential in a Compose file, not a
+deployment one.
 
 Stop and remove containers: `docker compose down` (add `-v` to also delete the database volume).
 
@@ -81,6 +91,57 @@ PAYLINK_HEALTH_INTERVAL=1 ./scripts/deploy.sh   # poll twice as often
 ```
 
 It deploys the commit you are on, then creates a throwaway branch whose only change is the command the container starts in the `Dockerfile`: uvicorn pointed at a module that does not exist, so the image still builds and the container exits immediately. It deploys that commit and checks that `deploy.sh` rolled back by itself: exit 1, `paylink:<previous sha>` running again, `/health` UP. It then deletes the throwaway branch and its image and leaves the stack on the commit you started from. Nothing under `src/` is touched and nothing is committed on your branch. The whole run is also written to `.deploy/rollback-proof.log`.
+
+## Notifications and reconciliation through a broker
+
+Notifications and reconciliation do not run inside the API process any more. They
+talk through RabbitMQ, and each of them is its own runnable component with its own
+Dockerfile and its own service in Compose.
+
+```
+pay_bill (API)  --publish-->  paylink.events  --queue-->  notifications worker  --> provider
+                                    ^                                              --> notification_deliveries
+                                    |
+reconciliation worker  --publish----+   (one `reconciliation.requested` per pass,
+        ^                                and one `notification.requested` per payment it settles)
+        |
+        +---- consumes `reconciliation.requested`
+```
+
+Two events travel on the `paylink.events` exchange:
+
+| Event | Published by | Consumed by | What it means |
+| ----- | ------------ | ----------- | ------------- |
+| `notification.requested` | the payment path after the payment is committed; the reconciliation worker when a re-query settles a payment | `notifications` worker | this customer has something to be told |
+| `reconciliation.requested` | the reconciliation worker's ticker; `python -m scripts.poll --enqueue` | `reconciliation` worker | one re-query pass is due |
+
+What that buys, in the terms the brief cares about:
+
+- **The payment path still never waits.** `notify()` puts the event on an
+  in-process queue and a background thread publishes it. A broker that is down
+  cannot fail, roll back or delay a payment, which is hard case 5's rule, kept
+  across the new hop.
+- **The retry and the outcome survive a restart.** Each message is a row in
+  `notification_deliveries`: `PENDING` with an attempt count, then `SENT` or
+  `UNDELIVERED` after the four attempts from section 2.6. A worker that is
+  replaced half way through picks up at the attempt it reached.
+- **A message waits for a worker.** Durable queues and persistent messages, so a
+  message published while no worker is running is delivered when one starts.
+- **Reconciliation actually runs in the stack.** Before this, nothing in Compose
+  ran the re-query pass at all: a payment left `UNKNOWN` by a biller timeout
+  waited for a person.
+- **A payment settled by a re-query now tells the customer.** It used to settle
+  silently, which is the one case the customer most needs to hear about.
+
+Two commands, unchanged:
+
+```
+git clone https://github.com/Anas4208/PayLink.git && cd PayLink
+docker compose up --build
+```
+
+What is still in-process, and why, is in
+[docs/message-broker.md](docs/message-broker.md#what-is-still-in-process-and-why).
 
 ## Database
 

@@ -1,8 +1,9 @@
-# The overlay scripts/deploy.sh uses. It replaces the floating `paylink` tag in
-# docker-compose.yml with the commit being deployed, so every deploy is
-# paylink:<sha> and never latest: the image on the machine says which commit is
-# running, and the image the previous deploy built is still there to roll back
-# to, byte for byte, instead of being rebuilt.
+# The overlay scripts/deploy.sh uses. It replaces the floating tags in
+# docker-compose.yml with the commit being deployed, so every image is
+# paylink:<sha>, paylink-notifications:<sha>, paylink-reconciliation:<sha> and
+# never latest: the images on the machine say which commit is running, and the
+# images the previous deploy built are still there to roll back to, byte for
+# byte, instead of being rebuilt.
 #
 # PAYLINK_SHA has no default on purpose. `:?` stops the deploy with a message
 # rather than letting Compose fall back to a tag nobody can identify. To bring
@@ -11,7 +12,7 @@
 #   PAYLINK_SHA=$(git rev-parse HEAD) docker compose \
 #     -f docker-compose.yml -f docker-compose.deploy.yml up -d --no-build
 #
-# The build context stays in docker-compose.yml; deploy.sh builds the image
+# The build contexts stay in docker-compose.yml; deploy.sh builds the images
 # first and passes --no-build, so Compose never decides what to build.
 
 services:
@@ -20,3 +21,12 @@ services:
 
   migrate:
     image: "paylink:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  # The two workers are runnable components with their own images, so a deploy
+  # has to pin them too. Without these lines `up --no-build` would use whatever
+  # tag the base file names, which is the one thing this overlay exists to stop.
+  notifications:
+    image: "paylink-notifications:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"
+
+  reconciliation:
+    image: "paylink-reconciliation:${PAYLINK_SHA:?PAYLINK_SHA is set by scripts/deploy.sh, the commit being deployed}"

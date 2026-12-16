@@ -69,7 +69,12 @@ cleanup() {
 		git branch -D "$BROKEN_BRANCH" >/dev/null 2>&1
 	fi
 	if [ -n "${BROKEN_SHA:-}" ]; then
-		docker image rm -f "paylink:$BROKEN_SHA" >/dev/null 2>&1
+		# Every runnable component has its own image now, so the broken commit
+		# left three behind, not one.
+		local name
+		for name in paylink paylink-notifications paylink-reconciliation; do
+			docker image rm -f "$name:$BROKEN_SHA" >/dev/null 2>&1
+		done
 	fi
 	exit "$code"
 }

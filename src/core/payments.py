@@ -35,6 +35,7 @@ from src.billers.models import (
     PaymentRequest,
     PaymentResult,
 )
+from src.broker.publisher import MessagePublisher, default_publisher
 from src.core.errors import (
     AccountBlocked,
     IdempotencyConflict,
@@ -57,7 +58,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import Message, Notifier, default_notifier, notice_for
+from src.notifications import Message, Notifier, notice_for
 
 logger = logging.getLogger(__name__)
 
@@ -1061,7 +1062,7 @@ def pay_bill(
     cmd: NewPayment,
     biller: BillerInterface,
     *,
-    notifier: Notifier | None = None,
+    notifier: Notifier | MessagePublisher | None = None,
 ) -> Payment:
     """The whole path: three transactions, none open across the biller call.
 
@@ -1078,12 +1079,18 @@ def pay_bill(
     Insufficient funds, a blocked account or a failed check end in
     reject_payment.
 
-    A payment that ends COMPLETED or UNKNOWN also tells the customer: the receipt
-    for a completed payment (section 2.2 step 8), and "being processed" for one
-    whose outcome is not known yet (section 2.7 case 2). That message is handed to
-    the notifier after the payment is committed and never inside its transaction,
-    and notify() only queues it: a message that cannot be sent must not be able to
-    fail, roll back or delay a payment (section 2.7 case 5).
+    A payment that ends COMPLETED, UNKNOWN or REFUNDED also tells the customer,
+    through ``notice_for``: the receipt, "being processed", or the refusal with
+    the money back. That message is handed to the publisher after the payment is
+    committed and never inside its transaction, and notify() only queues it: a
+    message that cannot be sent must not be able to fail, roll back or delay a
+    payment (section 2.7 case 5).
+
+    Where it goes is the publisher's business. ``default_publisher()`` is the
+    broker when ``PAYLINK_BROKER_URL`` is set (Compose always sets it) and the
+    in-process notifier when it is not, so a test or a laptop run still works
+    without RabbitMQ. A caller that passes ``notifier=`` keeps the old behaviour
+    exactly, which is what the hard-case-5 tests rely on.
     """
     created = create_payment(conn, cmd)
     payment = created.payment
@@ -1123,5 +1130,5 @@ def pay_bill(
         notice = _customer_notice(conn, payment)
 
     if notice is not None:
-        (notifier or default_notifier()).notify(notice)
+        (notifier or default_publisher()).notify(notice)
     return payment

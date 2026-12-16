@@ -1,0 +1,10 @@
+# What the two worker images install (Dockerfile.notifications and
+# Dockerfile.reconciliation). They consume a queue and write to Postgres: no
+# FastAPI, no uvicorn, and none of the test tools, so a worker image is a few
+# hundred megabytes smaller than the app image and starts faster.
+#
+# psycopg[binary] is the same driver the app uses, so the SQL in
+# src/notifications/store.py runs against the same database the money core does.
+# pika is the AMQP 0-9-1 client for RabbitMQ.
+psycopg[binary]
+pika

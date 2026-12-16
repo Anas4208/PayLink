@@ -1,0 +1,25 @@
+# The notification worker: its own image and its own service in Compose.
+#
+# The brief asks for "a Dockerfile for each runnable component", and this is a
+# runnable component in the strict sense: a process with no HTTP port that does
+# nothing but consume the notification queue. It installs the worker
+# requirements rather than the app's, so no FastAPI, no uvicorn and no test
+# tools: the image is smaller and starts faster, and the source tree is copied
+# whole because the notification package imports the core's types.
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY requirements-worker.txt .
+
+RUN pip install --no-cache-dir -r requirements-worker.txt
+
+COPY src ./src
+COPY scripts/__init__.py ./scripts/__init__.py
+COPY scripts/notifications_worker.py ./scripts/notifications_worker.py
+
+# Logs from a container with no terminal: unbuffered, so `docker compose logs`
+# shows a delivery when it happens rather than when the buffer fills.
+ENV PYTHONUNBUFFERED=1
+
+CMD ["python", "-m", "scripts.notifications_worker"]

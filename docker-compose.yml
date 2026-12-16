@@ -13,6 +13,11 @@ services:
       # Read by src/api/callbacks.py, from the untracked .env. Empty means no
       # signature can be verified, so every callback is refused.
       PAYLINK_TOPUPNET_CALLBACK_SECRET: ${PAYLINK_TOPUPNET_CALLBACK_SECRET:-}
+      # Read by src/broker/factory.py. The app publishes a
+      # `notification.requested` event here instead of sending in-process, and
+      # the notifications service consumes it. Unset means the message stays
+      # inside this container, which is why Compose always sets it.
+      PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
 
     depends_on:
       db:
@@ -21,6 +26,8 @@ services:
       # --build` on a fresh clone leaves a working database and no manual step.
       migrate:
         condition: service_completed_successfully
+      broker:
+        condition: service_healthy
 
   # One-shot: applies db/migrations, then db/seeds, then exits 0. Re-running it
   # is a no-op: migrations are applied once, and every seed insert is guarded.
@@ -37,6 +44,84 @@ services:
         condition: service_healthy
 
     restart: "no"
+
+  # The message broker (brief section 3.1: Notifications and Reconciliation
+  # through a message broker). RabbitMQ: one container, no account, no paid
+  # service. The management tag is the same broker with a web UI, published on
+  # 15672 so the queues and the published events can be seen during a demo:
+  # http://localhost:15672, paylink / paylink. It is a development credential in
+  # a compose file, not a deployment one.
+  broker:
+    image: rabbitmq:3.13-management
+    ports:
+      - "15672:15672"
+
+    environment:
+      RABBITMQ_DEFAULT_USER: paylink
+      RABBITMQ_DEFAULT_PASS: paylink
+
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    volumes:
+      # Durable queues and persistent messages are only durable if the broker's
+      # own state survives a container being recreated.
+      - paylink-broker:/var/lib/rabbitmq
+
+  # The notification worker: consumes `notification.requested` and delivers each
+  # message with the four attempts from section 2.6, recording SENT or
+  # UNDELIVERED in notification_deliveries. Separate process on purpose: the
+  # retry now outlives the API, and a provider that is down cannot touch the
+  # payment path because it is not in the same process any more.
+  notifications:
+    build:
+      context: .
+      dockerfile: Dockerfile.notifications
+    image: paylink-notifications
+
+    environment:
+      DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
+
+    depends_on:
+      db:
+        condition: service_healthy
+      # It needs notification_deliveries, which migration 0003 creates.
+      migrate:
+        condition: service_completed_successfully
+      broker:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+  # The reconciliation worker: asks for a re-query pass every
+  # PAYLINK_POLL_INTERVAL_SECONDS and runs one per `reconciliation.requested`
+  # event. The 1/5/15 minute clock is on the payment row, so a restart here loses
+  # nothing but the time it was down.
+  reconciliation:
+    build:
+      context: .
+      dockerfile: Dockerfile.reconciliation
+    image: paylink-reconciliation
+
+    environment:
+      DATABASE_URL: postgresql://paylink:paylink@db:5432/paylink
+      PAYLINK_BROKER_URL: amqp://paylink:paylink@broker:5672/
+      PAYLINK_POLL_INTERVAL_SECONDS: ${PAYLINK_POLL_INTERVAL_SECONDS:-60}
+      PAYLINK_POLL_LIMIT: ${PAYLINK_POLL_LIMIT:-100}
+
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      broker:
+        condition: service_healthy
+
+    restart: unless-stopped
 
   db:
     image: postgres:16
@@ -57,3 +142,4 @@ services:
 
 volumes:
   paylink-db:
+  paylink-broker:

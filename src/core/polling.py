@@ -22,7 +22,7 @@ would only be a savepoint and the pass would never commit.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -41,6 +41,9 @@ from src.core.errors import InvalidTransition, NotFoundError
 from src.core.types import Payment, PaymentState
 
 WATCHED_STATES = (PaymentState.SENT_TO_BILLER, PaymentState.UNKNOWN)
+# The two states the customer has to hear about: the receipt for one that went
+# through, "being processed" for one whose answer is still not known.
+NOTIFIABLE_STATES = (PaymentState.COMPLETED, PaymentState.UNKNOWN)
 SETTLED_STATES = (
     PaymentState.COMPLETED,
     PaymentState.FAILED,
@@ -155,8 +158,18 @@ def poll_due(
     *,
     limit: int = 100,
     now: datetime | None = None,
+    on_settled: Callable[[psycopg.Connection, Payment], None] | None = None,
 ) -> PollSummary:
-    """One pass over every payment that is due, each with its own biller."""
+    """One pass over every payment that is due, each with its own biller.
+
+    ``on_settled`` is called for each payment this pass moved to COMPLETED or
+    UNKNOWN, with the same connection, after its transaction is closed. The
+    reconciliation worker uses it to publish the customer's message through the
+    broker: a payment a re-query settled used to settle silently, which is the
+    one case the customer most needs to hear about. A payment whose state did not
+    change is not announced, so a pass over a payment that is still waiting says
+    nothing.
+    """
     if not conn.autocommit:
         raise ValueError(
             "poll_due needs an autocommit connection: one transaction per payment, "
@@ -166,6 +179,12 @@ def poll_due(
     for payment in due_payments(conn, limit=limit, now=now):
         biller = billers[biller_code(conn, payment)]
         updated = poll_payment(conn, payment.id, biller, now=now)
+        if (
+            on_settled is not None
+            and updated.state is not payment.state
+            and updated.state in NOTIFIABLE_STATES
+        ):
+            on_settled(conn, updated)
         checked += 1
         if updated.state is PaymentState.COMPLETED:
             completed += 1
