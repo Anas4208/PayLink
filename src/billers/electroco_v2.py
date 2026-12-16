@@ -274,6 +274,27 @@ class ElectroCoV2Endpoint:
 
 # --- the adapter the core talks to -----------------------------------------
 
+WIRE_VERSION = 2
+
+
+def _raw() -> dict:
+    """What the adapter says about the exchange, and nothing about the payment."""
+    return {"protocol": "rest-json", "api_version": "v2"}
+
+
+def _error(envelope: dict) -> tuple[str | None, str | None]:
+    """The biller's own code and message, kept exactly as they came."""
+    error = envelope.get("error") or {}
+    return error.get("code"), error.get("message")
+
+
+def _data(envelope: dict, what: str) -> dict:
+    """The envelope's data, or BillerUnavailable: a non-OK answer is not a quote."""
+    if envelope.get("status") != "OK":
+        code, _message = _error(envelope)
+        raise BillerUnavailable(f"ElectroCo v2 would not answer with {what}: {code}")
+    return envelope["data"]
+
 
 class ElectroCoV2Biller(BillerInterface):
     """ElectroCo over the v2 API, behind the same three calls as every biller."""
@@ -295,7 +316,9 @@ class ElectroCoV2Biller(BillerInterface):
         if slow_delay_seconds is None:
             slow_delay_seconds = float(os.environ.get(SLOW_SECONDS_ENV, "12"))
         self.slow_delay_seconds = slow_delay_seconds
-        self.secret = secret if secret is not None else os.environ.get(SECRET_ENV, DEV_SECRET)
+        self.secret = (
+            secret if secret is not None else os.environ.get(SECRET_ENV, DEV_SECRET)
+        )
         self.endpoint = (
             endpoint
             if endpoint is not None
@@ -310,24 +333,20 @@ class ElectroCoV2Biller(BillerInterface):
     def inquiry(
         self, request: BillRequest, *, deadline_seconds: float = DEFAULT_DEADLINE_SECONDS
     ) -> BillResult:
-        body = canonical_body({"meter": request.account, "version": 2})
-        headers = {SIGNATURE_HEADER: sign(self.secret, body)}
-        status_code, reply_headers, reply = self.endpoint.handle(
-            "/v2/inquiry", headers, body, deadline_seconds=deadline_seconds
+        data = _data(
+            self._call(
+                "/v2/inquiry",
+                {"meter": request.account},
+                deadline_seconds=deadline_seconds,
+            ),
+            "a bill",
         )
-        envelope = _envelope(status_code, reply_headers, reply, self.secret)
-        if envelope.get("status") != "OK":
-            error = envelope.get("error") or {}
-            raise BillerUnavailable(
-                f"ElectroCo v2 would not quote a bill: {error.get('code')}"
-            )
-        data = envelope["data"]
         return BillResult(
             biller=self.code,
             account=request.account,
             amount=from_piastres(data["amount_piastres"]),
             customer_name=data.get("customer_name"),
-            raw={"protocol": "rest-json", "api_version": "v2"},
+            raw=_raw(),
         )
 
     def pay(
@@ -339,19 +358,15 @@ class ElectroCoV2Biller(BillerInterface):
         cached = self._results.get(request.reference)
         if cached is not None:
             return cached
-        body = canonical_body(
+        envelope = self._call(
+            "/v2/payments",
             {
                 "meter": request.account,
                 "amount_piastres": to_piastres(request.amount),
                 "reference": request.reference,
-                "version": 2,
-            }
+            },
+            deadline_seconds=deadline_seconds,
         )
-        headers = {SIGNATURE_HEADER: sign(self.secret, body)}
-        status_code, reply_headers, reply = self.endpoint.handle(
-            "/v2/payments", headers, body, deadline_seconds=deadline_seconds
-        )
-        envelope = _envelope(status_code, reply_headers, reply, self.secret)
         status = envelope.get("status")
         if status == "OK":
             data = envelope["data"]
@@ -361,22 +376,22 @@ class ElectroCoV2Biller(BillerInterface):
                 outcome=BillerOutcome.ACCEPTED,
                 amount=from_piastres(data["amount_piastres"]),
                 biller_reference=data.get("biller_reference"),
-                raw={"protocol": "rest-json", "api_version": "v2"},
+                raw=_raw(),
             )
             self._results[request.reference] = result
             return result
         if status in ("REJECTED", "REFUSED"):
             # A definite answer: the payment was not taken, so the core may
-            # release the hold. REFUSED is the biller refusing our request.
-            error = envelope.get("error") or {}
+            # release the hold. REFUSED is ElectroCo refusing our request.
+            error_code, error_message = _error(envelope)
             return PaymentResult(
                 biller=self.code,
                 reference=request.reference,
                 outcome=BillerOutcome.REJECTED,
                 amount=request.amount,
-                error_code=error.get("code"),
-                error_message=error.get("message"),
-                raw={"protocol": "rest-json", "api_version": "v2"},
+                error_code=error_code,
+                error_message=error_message,
+                raw=_raw(),
             )
         raise BillerUnavailable(
             f"ElectroCo v2 answered {status!r}, which is not an outcome"
@@ -388,34 +403,44 @@ class ElectroCoV2Biller(BillerInterface):
         cached = self._results.get(reference)
         if cached is not None:
             return cached
-        body = canonical_body({"reference": reference, "version": 2})
-        headers = {SIGNATURE_HEADER: sign(self.secret, body)}
-        status_code, reply_headers, reply = self.endpoint.handle(
-            "/v2/payments/status", headers, body, deadline_seconds=deadline_seconds
+        envelope = self._call(
+            "/v2/payments/status",
+            {"reference": reference},
+            deadline_seconds=deadline_seconds,
         )
-        envelope = _envelope(status_code, reply_headers, reply, self.secret)
         status = envelope.get("status")
         if status == "OK":
-            data = envelope["data"]
             return PaymentResult(
                 biller=self.code,
                 reference=reference,
                 outcome=BillerOutcome.ACCEPTED,
                 amount=Decimal("0.00"),
-                biller_reference=data.get("biller_reference"),
-                raw={"protocol": "rest-json", "api_version": "v2"},
+                biller_reference=envelope["data"].get("biller_reference"),
+                raw=_raw(),
             )
         if status == "NOT_FOUND":
-            error = envelope.get("error") or {}
+            error_code, error_message = _error(envelope)
             return PaymentResult(
                 biller=self.code,
                 reference=reference,
                 outcome=BillerOutcome.NOT_FOUND,
                 amount=Decimal("0.00"),
-                error_code=error.get("code"),
-                error_message=error.get("message"),
-                raw={"protocol": "rest-json", "api_version": "v2"},
+                error_code=error_code,
+                error_message=error_message,
+                raw=_raw(),
             )
-        raise BillerUnavailable(
-            f"ElectroCo v2 answered {status!r} to a status query"
+        raise BillerUnavailable(f"ElectroCo v2 answered {status!r} to a status query")
+
+    def _call(self, path: str, payload: dict, *, deadline_seconds: float) -> dict:
+        """One signed request, and its reply once the signature is ElectroCo's.
+
+        This is the only place in the adapter that builds a body, signs one or
+        verifies one, and the only place that adds the wire version, so no call
+        site can forget either.
+        """
+        body = canonical_body({**payload, "version": WIRE_VERSION})
+        headers = {SIGNATURE_HEADER: sign(self.secret, body)}
+        status_code, reply_headers, reply = self.endpoint.handle(
+            path, headers, body, deadline_seconds=deadline_seconds
         )
+        return _envelope(status_code, reply_headers, reply, self.secret)
