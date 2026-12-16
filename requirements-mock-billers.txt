@@ -1,0 +1,10 @@
+# What the four mock biller services need, and nothing more.
+#
+# They are separate images from the application (one Dockerfile each, one
+# compose service each), so they do not install the test runner, the coverage
+# tooling or the database driver: a biller service has no database and no tests.
+# Keeping this list short is also what keeps their images small and their start
+# fast, which matters when `docker compose up` waits for them to be healthy.
+fastapi
+uvicorn
+httpx

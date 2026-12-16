@@ -1,0 +1,22 @@
+# TopUpNet's mock biller service: REST JSON now, a signed callback later.
+#
+# One Dockerfile per runnable component (brief, technical requirements), so this
+# image runs exactly one thing: python -m mock_billers.topupnet.
+#
+# This is the one biller that calls back into the application, so it needs the
+# app's callback address (PAYLINK_APP_CALLBACK_URL) and the shared secret
+# (PAYLINK_TOPUPNET_CALLBACK_SECRET). docker-compose.yml sets both.
+
+FROM python:3.13-slim
+
+WORKDIR /app
+
+COPY requirements-mock-billers.txt .
+RUN pip install --no-cache-dir -r requirements-mock-billers.txt
+
+COPY mock_billers ./mock_billers
+
+ENV MOCK_BILLER_PORT=8103
+EXPOSE 8103
+
+CMD ["python", "-m", "mock_billers.topupnet"]
