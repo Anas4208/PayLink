@@ -8,6 +8,8 @@ step 8 for the receipt, and US-16 for a refusal with a "mapped, clear reason".
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from src.core.types import Payment, PaymentState
 from src.notifications.models import ChannelKind, Message, Template
 
@@ -104,6 +106,44 @@ def notice_for(
     return None
 
 
+# FR-22 (US-27, a Must): "an SMS and a push message when my payment completes or
+# fails." Those two outcomes are said twice, once per channel. Every other state
+# keeps the single SMS the system has always sent: the "being processed" message
+# of section 2.7 case 2 is not what FR-22 names, and giving it a second channel
+# would be a change nobody asked for.
+DUAL_CHANNEL_STATES = frozenset({PaymentState.COMPLETED, PaymentState.REFUNDED})
+
+
+def notices_for(payment: Payment, *, to: str, biller: str) -> list[Message]:
+    """Every message this payment owes the customer, one per channel (FR-22).
+
+    ``notice_for`` answers what a payment says; this answers what it says and
+    where each copy goes. A completion and a failure are said over SMS and over
+    push with the same words, because one template is what keeps the two from
+    drifting apart: the customer reading a notification and the customer reading
+    a text are being told the same thing about the same payment.
+
+    ``to`` is the customer's handset for both channels. A push provider delivers
+    to a device, and the phone number is the only device identity this schema has
+    (``customers.phone``); a device-token table is a separate change and FR-22
+    does not ask for one.
+
+    A state that says nothing returns an empty list, so a caller notifies every
+    message it is given and never has to know which states speak.
+    """
+    notice = notice_for(payment, to=to, biller=biller)
+    if notice is None:
+        return []
+    if payment.state not in DUAL_CHANNEL_STATES:
+        return [notice]
+    return [notice, _on_push(notice)]
+
+
+def _on_push(message: Message) -> Message:
+    """The same message on the push channel: same words, same reference, same clock."""
+    return replace(message, channel=ChannelKind.PUSH)
+
+
 def _refusal_reason(payment: Payment) -> str:
     """The reason in words a customer can act on, never the biller's own code."""
     return REFUSAL_REASONS.get(payment.error_code or "", REFUSAL_FALLBACK)
@@ -122,4 +162,11 @@ def _render(
     )
 
 
-__all__ = ["notice_for", "payment_completed", "payment_failed", "payment_processing"]
+__all__ = [
+    "DUAL_CHANNEL_STATES",
+    "notice_for",
+    "notices_for",
+    "payment_completed",
+    "payment_failed",
+    "payment_processing",
+]

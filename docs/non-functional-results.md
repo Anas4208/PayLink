@@ -1,6 +1,6 @@
 # PayLink non-functional requirements: measured results
 
-The first six rows are the expected requirements in section 3.3 of the student brief. NFR-7 is an extra requirement in [PayLink's requirements](requirements.md#5-non-functional-requirements-measurable). These are measurements of the application at base `57d056af5406d8322c44721a6d6402ab83140160`, with no production-code changes for the measurements.
+The first six rows are the expected requirements in section 3.3 of the student brief. NFR-7 is an extra requirement in [PayLink's requirements](requirements.md#5-non-functional-requirements-measurable). The suite and focused outage recheck include main through `ed7513ac9b42e28e49c65b5b66c691ee2107635e`. The historical load and same-wallet measurements used the earlier application at `57d056af5406d8322c44721a6d6402ab83140160`; neither was rerun on the later tree.
 
 | Requirement | Target | Measured result |
 |---|---|---|
@@ -9,8 +9,8 @@ The first six rows are the expected requirements in section 3.3 of the student b
 | NFR-3 Resilience | One biller outage does not stop payments to other billers | **3/3 healthy billers completed** while ElectroCo was waiting, on separate customer wallets. **1/1 outage payment** returned `UNKNOWN` with its hold intact. **Partial:** in a separate same-wallet check, a healthy AquaCo payment waited about 3 seconds for the ElectroCo request to time out. |
 | NFR-4 Modifiability | Adding a biller touches only Biller Integration and configuration | **0 files changed in the money core or API** in the initial NetCo commit (`e2b144183a6ea0d053d38e3a7708306fa301e44f`): 1 adapter, 1 registry file, 1 environment template and 2 test files. The [containment test](../tests/test_hard_case_8_new_biller.py) found 2 production Python files mentioning NetCo, both under `src/billers/`. |
 | NFR-5 Auditability | 100% of money movements have a corresponding audit entry with who, when and why | **9,256/9,256 (100%)** of the benchmark database's ledger entries had a matching audit entry, including top-ups, holds, charges and fees. A follow-up query on the same database found **0** entries without a match with actor type, timestamp and reason. This sample does not measure every other movement, such as refunds and cash top-ups. |
-| NFR-6 Testability | At least 70% line coverage on domain logic, measured in CI | **95.89% locally for `src/core`** (1,143/1,192 lines); **86.91%** over `src` and `scripts` using the same flags as CI. Local run: 565 collected, 562 passed, 3 skipped (RabbitMQ tests; the CI test job supplies RabbitMQ and rejects skips). |
-| NFR-7 Timeliness | 10 s biller deadline and the customer is told the payment is processing | **10.01 s** for the [12-second ElectroCo hard-case test](../tests/test_hard_case_2_deadline.py), which finished `UNKNOWN` with funds held. The test in the same file with a short deadline asserts the fake SMS contains "being processed". |
+| NFR-6 Testability | At least 70% line coverage on domain logic, measured in CI | **95.98% locally for `src/core`** (1,146/1,194 lines); **87.29%** over `src` and `scripts` using the same flags as CI. Local run: 589 collected, 586 passed, 3 skipped (RabbitMQ tests; the CI test job supplies RabbitMQ and rejects skips). |
+| NFR-7 Timeliness | 10 s biller deadline and the customer is told the payment is processing | **10.02 s** for the [12-second ElectroCo hard-case test](../tests/test_hard_case_2_deadline.py), which finished `UNKNOWN` with funds held. The test in the same file with a short deadline asserts the fake SMS contains "being processed". |
 
 ## Run the load benchmark
 
@@ -25,6 +25,8 @@ The command refuses a database with existing user objects, applies the five migr
 The generator schedules one arrival per 10 ms slot for 60 seconds, with up to 128 HTTP requests in flight. It records past-due and full slots instead of queueing a catch-up burst. All requests have distinct keys and use `POST /payments/pay` with a bill amount of EGP 10.00 and no agent. Work is split between the two synchronous mocks in normal mode, ElectroCo v1 and AquaCo. TopUpNet and NetCo normally accept work and settle later, so the load run does not count them as completed payments. Setup and post-run verification are outside the measured window. No retries are used; completions after the window are reported separately.
 
 ### Recorded run: 16 December 2026
+
+Application revision measured: `57d056af5406d8322c44721a6d6402ab83140160`. This result predates the changes to push notifications and shared mock-biller state.
 
 Machine: Linux VM with **one usable logical CPU** on an Intel Xeon Platinum 8375C @ 2.90 GHz and **about 2 GB RAM**. Ubuntu 22.04 userland, Python 3.10.12, PostgreSQL 16.2 (`fsync=on`, `synchronous_commit=on`). Load generator, one Uvicorn worker and PostgreSQL shared this VM. HTTP used loopback. Notifications used the default in-process mode, not RabbitMQ; this does not measure the Compose deployment or a production capacity ceiling.
 
@@ -43,6 +45,6 @@ Point `PAYLINK_TEST_DATABASE_URL` at a **disposable, migrated** PostgreSQL test 
 python -m pytest -qs tests/test_biller_outage_isolation.py
 ```
 
-The test starts a payment with ElectroCo in its real `slow` mode (12 seconds, a 3-second caller deadline). It starts the other three while ElectroCo is waiting. AquaCo completes immediately. To finish the normal asynchronous flows, the test supplies a signed result through TopUpNet's callback endpoint and a successful result file to NetCo's re-query route. These settle before ElectroCo returns. ElectroCo returned in **3.035 s** in the focused run with `BILLER_TIMEOUT`, a scheduled re-query and **EGP 12.50** still held. All three healthy wallets had no funds held after completion.
+The test starts a payment with ElectroCo in its real `slow` mode (12 seconds, a 3-second caller deadline). It starts the other three while ElectroCo is waiting. AquaCo completes immediately. To finish the normal asynchronous flows, the test supplies a signed result through TopUpNet's callback endpoint and a successful result file to NetCo's re-query route. The test disables the automatic dispatcher and checks that the signed callback itself is accepted as `processed`. Both asynchronous payments settle before ElectroCo returns. ElectroCo returned in **3.036 s** in the focused recheck with `BILLER_TIMEOUT`, a scheduled re-query and **EGP 12.50** still held. All three healthy wallets had no funds held after completion.
 
-This proves isolation across different customers, not within a single wallet or during saturation by many failed requests. In the separate same-wallet probe, an AquaCo response took **3.019 s** while ElectroCo took **3.034 s**, consistent with the customer transaction lock being held through the slow call. This measurement did not change the transaction boundary or test automatic callback delivery by the TopUpNet fake.
+This proves isolation across different customers, not within a single wallet or during saturation by many failed requests. In the separate same-wallet probe on `57d056af5406d8322c44721a6d6402ab83140160`, an AquaCo response took **3.019 s** while ElectroCo took **3.034 s**, consistent with the customer transaction lock being held through the slow call. This measurement did not change the transaction boundary or test automatic callback delivery by the TopUpNet fake.

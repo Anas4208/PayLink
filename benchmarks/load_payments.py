@@ -85,7 +85,11 @@ def api(url: str):
         "PAYLINK_ELECTROCO_MODE": "normal",
         "PAYLINK_AQUACO_MODE": "normal",
     }
+    # The standalone benchmark must not use an existing deployment's broker
+    # or biller state, or start a dispatcher targeting a different local API.
     env.pop("PAYLINK_BROKER_URL", None)
+    env.pop("PAYLINK_BILLER_STATE_DIR", None)
+    env["PAYLINK_CALLBACK_DELIVERY"] = "off"
     for module, args in (("scripts.migrate", ["up"]), ("scripts.seed", [])):
         subprocess.run([sys.executable, "-m", module, *args], env=env, check=True)
     with socket.socket() as listener, TemporaryFile(mode="w+b") as log:

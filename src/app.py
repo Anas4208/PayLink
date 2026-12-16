@@ -5,9 +5,12 @@ costs, when money moves and which state a payment may move to are all decided in
 src/core; nothing here decides any of it.
 """
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from src.api import errors
+from src.api.callback_delivery import CallbackDispatcher
 from src.api.callbacks import router as callbacks_router
 from src.api.routers import (
     admin,
@@ -34,10 +37,31 @@ fault such as a fee rule that prices nothing, and 503/504 when a biller cannot b
 reached in time.
 """
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """The app's own background work: delivering the asynchronous billers' callbacks.
+
+    An asynchronous biller answers a payment later, through its callback route.
+    Nothing used to deliver that answer, so a TopUpNet payment stayed
+    SentToBiller until a person posted a signed body. The dispatcher is the
+    biller's side of that exchange, and it lives here because this is the process
+    that serves the route it posts to. Started from the lifespan, so it runs under
+    uvicorn as well as in a test that enters the app.
+    """
+    dispatcher = CallbackDispatcher()
+    dispatcher.start()
+    try:
+        yield
+    finally:
+        dispatcher.stop()
+
+
 app = FastAPI(
     title="PayLink API",
     version="1.0.0",
     description=DESCRIPTION,
+    lifespan=lifespan,
 )
 
 errors.install(app)

@@ -39,6 +39,8 @@ def test_electroco_outage_does_not_block_aquaco_topupnet_or_netco(
     monkeypatch.setenv("PAYLINK_ELECTROCO_SLOW_SECONDS", "12")
     monkeypatch.setenv("PAYLINK_AQUACO_MODE", "normal")
     monkeypatch.setenv("PAYLINK_TOPUPNET_MODE", "normal")
+    # Prove the manual signed callback below, not the background dispatcher.
+    monkeypatch.setenv("PAYLINK_CALLBACK_DELIVERY", "off")
     monkeypatch.setenv("PAYLINK_TOPUPNET_CALLBACK_SECRET", TEST_SECRET)
     monkeypatch.setenv("PAYLINK_NETCO_BATCH_DIR", str(tmp_path))
     monkeypatch.delenv("PAYLINK_BROKER_URL", raising=False)
@@ -132,6 +134,7 @@ def test_electroco_outage_does_not_block_aquaco_topupnet_or_netco(
                 },
             )
             assert callback.status_code == 200, callback.text
+            assert callback.json() == {"status": "processed"}
             topup_done = client.get(f"/payments/{topup['reference']}")
             assert topup_done.status_code == 200
             assert topup_done.json()["state"] == "COMPLETED"

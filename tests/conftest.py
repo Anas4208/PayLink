@@ -20,6 +20,8 @@ import pytest
 from psycopg.types.json import Jsonb
 from seed_data import SEED_SERVICES
 
+from src.billers.registry import reset_billers
+
 TEST_DATABASE_URL_ENV = "PAYLINK_TEST_DATABASE_URL"
 
 # The worked example from the spec: a 250.00 EGP top-up, fee 1.5% with a 1 EGP
@@ -67,6 +69,22 @@ class Seeded:
     customer_wallet: UUID
     agent_wallet: UUID
     platform_wallet: UUID
+
+
+@pytest.fixture(autouse=True)
+def isolated_biller_state():
+    """Every test starts with mock billers that know nothing.
+
+    The billers' memory is shared by every request in the process
+    (src/billers/state.py), which is what lets a retry or a callback reach the
+    payment the original request made. The other side of that is that one test's
+    payments would be visible to the next, so the store is emptied around every
+    test. Nothing in the running stack does this: a deployment that emptied its
+    biller state would be a deployment that lost its payments.
+    """
+    reset_billers()
+    yield
+    reset_billers()
 
 
 @pytest.fixture(scope="session")

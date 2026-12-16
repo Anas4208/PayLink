@@ -186,6 +186,19 @@ docker compose up --build
 What is still in-process, and why, is in
 [docs/message-broker.md](docs/message-broker.md#what-is-still-in-process-and-why).
 
+## What the mock billers remember
+
+The billers are fakes that live inside the app, and two of the brief's hard cases need one that remembers a payment after the request that made it has returned: case 2 (no answer, so the payment is re-queried at 1, 5 and 15 minutes) and case 6 (the answer arrives later, as a callback). A request builds its own adapter (`src/api/routing.py`), so that memory cannot live in the adapter. It lives in a store the registry injects, `src/billers/state.py`, and there are two of them:
+
+- `MemoryBillerState`, the default: one process, one dictionary. A test and a single-process run get this.
+- `FileBillerState`: one JSON file per book in a directory, read and written under an exclusive lock. Set `PAYLINK_BILLER_STATE_DIR` and every process that can see the directory shares one biller state.
+
+Compose sets `PAYLINK_BILLER_STATE_DIR=/var/lib/paylink/billers` on the `app` and `reconciliation` services, on the `paylink-billers` volume, because those are the two processes that need the same billers: the app takes the payment and the worker runs the retry. Without the shared directory the worker would ask a biller that had never seen the payment, answer NOT_FOUND, and the retry would never settle anything.
+
+The asynchronous billers' callbacks are delivered by `src/api/callback_delivery.py`, a thread the app starts in its lifespan, so it runs under uvicorn and not only in a test. It posts each queued callback to the biller's own route, at `PAYLINK_CALLBACK_BASE_URL` (the app's own address), signed with `PAYLINK_TOPUPNET_CALLBACK_SECRET`, which is what a real biller does. Without that secret the biller cannot sign anything, so the payment stays `SENT_TO_BILLER`.
+
+Nothing in the running stack ever empties the store: `reset_billers()` is for tests, which call it around every case (`tests/conftest.py`).
+
 ## Database
 
 The schema is `db/migrations`, one plain SQL file per change, and `scripts/migrate.py` applies it. There is no manual step: Compose starts a one-shot `migrate` service that applies every pending file, and the `app` service waits for it to finish successfully, so `docker compose up --build` leaves a schema-ready database. The `db` service starts with the database, user and password the app expects.
