@@ -95,6 +95,7 @@ def test_the_seed_file_is_discovered_by_the_runner():
     assert [seed.filename for seed in seeds] == [
         "0001_billers_services_and_fees.sql",
         "0002_platform_wallet.sql",
+        "0003_service_required_fields.sql",
     ]
 
 
@@ -267,3 +268,29 @@ def test_a_payment_completes_on_a_database_that_only_ran_the_seeds(conn):
         "SELECT id FROM wallets WHERE owner_type = 'PLATFORM'"
     ).fetchone()[0]
     assert ledger_balance(conn, platform, "AVAILABLE") == Decimal("2.50")
+
+
+def test_the_seed_gives_every_service_the_input_us_08_asks_it_for(conn):
+    """US-08: a client has to be told it needs a meter number before it pays."""
+    apply_seed(conn)
+
+    fields = {
+        (code, name): required
+        for code, name, required in conn.execute(
+            """
+            SELECT b.code, s.name, s.required_fields
+              FROM biller_services s
+              JOIN billers b ON b.id = s.biller_id
+            """
+        ).fetchall()
+    }
+    assert fields[("ELECTROCO", "Electricity")] == [
+        {"name": "meter", "label": "Meter number"}
+    ]
+    assert fields[("AQUACO", "Water")] == [{"name": "meter", "label": "Meter number"}]
+    assert fields[("TOPUPNET", "Mobile top-up")] == [
+        {"name": "phone", "label": "Phone number"}
+    ]
+    assert fields[("NETCO", "Internet")] == [
+        {"name": "subscriber", "label": "Subscriber number"}
+    ]
