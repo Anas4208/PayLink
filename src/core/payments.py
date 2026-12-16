@@ -618,6 +618,12 @@ def _complete(
             "agent commission",
             actor=actor,
         )
+    # Nothing is left to ask the biller about a settled payment, so the re-query
+    # clock is cleared here: a COMPLETED payment must not read as "will be
+    # checked again" on the wire. The row is what matters, and the value carried
+    # on the payment is cleared with it so the answer says the same thing.
+    schedule_recheck(conn, payment.id, payment.check_attempts, settled=True)
+    payment = replace(payment, next_check_at=None)
     return _transition(conn, payment, PaymentState.COMPLETED, "the biller accepted the payment")
 
 
