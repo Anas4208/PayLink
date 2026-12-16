@@ -221,48 +221,34 @@ def reconcile(
         payment = by_reference.get(row.reference)
         if payment is None:
             in_file.append(
-                Difference(
-                    difference_type=IN_FILE_NOT_COMPLETED,
-                    reference=row.reference,
-                    payment_id=None,
-                    payment_state=None,
-                    file_amount=row.amount,
-                    paid_amount=None,
-                    biller_reference=row.biller_reference,
+                _difference(
+                    IN_FILE_NOT_COMPLETED,
+                    row,
+                    payment=None,
                     action=(
                         "no payment in PayLink has this reference: find out where it "
                         "came from before crediting anything"
                     ),
                 )
             )
-            continue
-        if payment.state is not PaymentState.COMPLETED:
+        elif payment.state is not PaymentState.COMPLETED:
             in_file.append(
-                Difference(
-                    difference_type=IN_FILE_NOT_COMPLETED,
-                    reference=row.reference,
-                    payment_id=payment.id,
-                    payment_state=payment.state.value,
-                    file_amount=row.amount,
-                    paid_amount=payment.amount,
-                    biller_reference=row.biller_reference,
+                _difference(
+                    IN_FILE_NOT_COMPLETED,
+                    row,
+                    payment=payment,
                     action=(
                         f"the biller says it settled this and PayLink has it {payment.state.value}: "
                         "review it against the biller's reference before anything is changed"
                     ),
                 )
             )
-            continue
-        if row.amount != payment.amount:
+        elif row.amount != payment.amount:
             mismatched.append(
-                Difference(
-                    difference_type=AMOUNT_MISMATCH,
-                    reference=row.reference,
-                    payment_id=payment.id,
-                    payment_state=payment.state.value,
-                    file_amount=row.amount,
-                    paid_amount=payment.amount,
-                    biller_reference=row.biller_reference,
+                _difference(
+                    AMOUNT_MISMATCH,
+                    row,
+                    payment=payment,
                     action=(
                         "the biller settled a different amount from the one we asked for: "
                         "check the bill before the customer is told anything"
@@ -272,14 +258,10 @@ def reconcile(
 
     listed = {row.reference for row in settlement.rows}
     missing = [
-        Difference(
-            difference_type=COMPLETED_NOT_IN_FILE,
-            reference=payment.reference,
-            payment_id=payment.id,
-            payment_state=payment.state.value,
-            file_amount=None,
-            paid_amount=payment.amount,
-            biller_reference=payment.biller_reference,
+        _difference(
+            COMPLETED_NOT_IN_FILE,
+            None,
+            payment=payment,
             action=(
                 "PayLink completed this and the file does not list it: "
                 "ask the biller for its record of this reference"
@@ -298,6 +280,35 @@ def reconcile(
         problems=list(settlement.problems),
         checked_rows=len(settlement.rows),
         checked_payments=len(day_payments),
+    )
+
+
+def _difference(
+    difference_type: str,
+    row: SettlementRow | None,
+    *,
+    payment: Payment | None,
+    action: str,
+) -> Difference:
+    """One difference, filled from whichever side has the value.
+
+    A row comes from the file, a payment from the database, and the three
+    difference kinds differ only in which of the two is missing, so this is the
+    one place that decides what an absent side reads as.
+    """
+    return Difference(
+        difference_type=difference_type,
+        reference=row.reference if row is not None else payment.reference,
+        payment_id=payment.id if payment is not None else None,
+        payment_state=payment.state.value if payment is not None else None,
+        file_amount=row.amount if row is not None else None,
+        paid_amount=payment.amount if payment is not None else None,
+        biller_reference=(
+            row.biller_reference
+            if row is not None and row.biller_reference is not None
+            else (payment.biller_reference if payment is not None else None)
+        ),
+        action=action,
     )
 
 
