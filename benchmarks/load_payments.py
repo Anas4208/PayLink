@@ -26,8 +26,35 @@ import psycopg
 
 RATE = 100
 SECONDS = 60
-WALLETS = 120
-MAX_IN_FLIGHT = 128
+# The velocity rule blocks an account after five payments in 60 s
+# (src/core/fraud.py: VELOCITY_MAX_PAYMENTS = 5), so a run tops out at
+# WALLETS x 5 completions however fast the app is. 6,000 arrivals at five per
+# account needs 1,200 accounts; 1,500 gives 6,000 / 1,500 = 4 payments per
+# account, one every 15 s, so no account is ever near the rule.
+WALLETS = 1500
+# 100 arrivals/s at up to 5 s of latency needs 500 requests in flight. The app
+# opens one PostgreSQL connection per request (src/core/db.py:get_connection),
+# so the real ceiling is the server's max_connections; in_flight_budget() clamps
+# this to what the running server allows.
+MAX_IN_FLIGHT = 512
+# Connections the run keeps clear of the server's max_connections: the
+# benchmark's own connections, the migration and seed runs, and PostgreSQL's
+# superuser reserve.
+CONNECTION_HEADROOM = 10
+# The gate is the steady middle of the window: the first seconds are the ramp
+# and the last are the drain, so they cannot be required to carry the full rate.
+STEADY_FROM_SECOND = 2
+STEADY_TO_SECOND = 58
+# Two things stop a perfect run from landing on exactly RATE every second, and
+# neither is a capacity miss: a few requests are still in flight when the window
+# closes (they are reported in completed_after_window, not in a bucket), and a
+# completion landing either side of a second boundary moves a count between two
+# buckets. A proof run offering 20/s printed
+# 20, 20, 20, 19, 20, 21, 20, 19, 21, 19 with 199 of 200 inside the window. So
+# the sustained mean may fall this far short of the target, and no single steady
+# second may fall this far short of it.
+TARGET_TOLERANCE_PERCENT = 1
+STEADY_FLOOR_PERCENT = 95
 HTTP_TIMEOUT = 15
 BILLERS = ("ELECTROCO", "AQUACO")
 AMOUNT = Decimal("10.00")
@@ -68,11 +95,24 @@ def prepare_database(url: str) -> dict:
         postgres = conn.execute("SHOW server_version").fetchone()[0]
         fsync = conn.execute("SHOW fsync").fetchone()[0]
         synchronous_commit = conn.execute("SHOW synchronous_commit").fetchone()[0]
+        max_connections = int(conn.execute("SHOW max_connections").fetchone()[0])
     return {
         "postgres": postgres,
         "fsync": fsync,
         "synchronous_commit": synchronous_commit,
+        "max_connections": max_connections,
     }
+
+
+def in_flight_budget(max_connections: int) -> int:
+    """Requests the generator may keep in flight without exhausting connections.
+
+    The API opens one PostgreSQL connection per request, so a request in flight
+    is a connection. Raising max_connections needs a server restart, which this
+    benchmark does not own, so the budget is clamped under the limit the running
+    server actually has rather than guessed at.
+    """
+    return max(1, min(MAX_IN_FLIGHT, max_connections - CONNECTION_HEADROOM))
 
 
 @contextmanager
@@ -167,7 +207,11 @@ async def setup(client: httpx.AsyncClient) -> tuple[list[dict], dict]:
 
 
 async def run_load(
-    client: httpx.AsyncClient, customers: list[dict], services: dict, prefix: str
+    client: httpx.AsyncClient,
+    customers: list[dict],
+    services: dict,
+    prefix: str,
+    in_flight_budget: int,
 ):
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -219,7 +263,7 @@ async def run_load(
         # That would silently change the offered rate and overfill the queue.
         if loop.time() >= due + 1 / RATE:
             missed["scheduler_missed_slot"] += 1
-        elif len(in_flight) >= MAX_IN_FLIGHT:
+        elif len(in_flight) >= in_flight_budget:
             missed["in_flight_limit"] += 1
         else:
             task = asyncio.create_task(send(sequence, due))
@@ -347,19 +391,21 @@ def verify_database(
     }
 
 
-async def benchmark(base: str, url: str) -> dict:
+async def benchmark(base: str, url: str, in_flight: int) -> dict:
     async with httpx.AsyncClient(
         base_url=base,
         timeout=HTTP_TIMEOUT,
         trust_env=False,
         limits=httpx.Limits(
-            max_connections=MAX_IN_FLIGHT, max_keepalive_connections=MAX_IN_FLIGHT
+            max_connections=in_flight, max_keepalive_connections=in_flight
         ),
     ) as client:
         customers, services = await setup(client)
         prefix = f"load-{uuid4().hex}"
         print("Starting 60-second measurement window", flush=True)
-        outcomes, missed, elapsed = await run_load(client, customers, services, prefix)
+        outcomes, missed, elapsed = await run_load(
+            client, customers, services, prefix, in_flight
+        )
         print(
             "Measurement and drain finished; checking the ledger and wallets",
             flush=True,
@@ -386,23 +432,71 @@ async def benchmark(base: str, url: str) -> dict:
     )
     counts = [per_second[i] for i in range(SECONDS)]
     arrivals = RATE * SECONDS
+    steady_from = min(STEADY_FROM_SECOND, SECONDS - 1)
+    steady_to = min(STEADY_TO_SECOND, SECONDS - 1)
+    steady = counts[steady_from : steady_to + 1]
+    steady_mean = round(sum(steady) / len(steady), 3) if steady else 0.0
+    sustained_floor = RATE * (100 - TARGET_TOLERANCE_PERCENT) // 100
+    steady_floor = RATE * STEADY_FLOOR_PERCENT // 100
+    outcome_mix = dict(Counter(r.outcome for r in outcomes))
+    not_completed = {
+        name: count for name, count in outcome_mix.items() if name != "COMPLETED"
+    }
+    unstarted = sum(missed.values())
+    # A number is only a capacity measurement if the whole target load was
+    # actually offered and every payment that came back was a completed one.
+    # Without these two checks a run whose traffic was mostly refused still
+    # prints a plausible rate, which is how 10.000/s looked like a result.
+    invalid_reasons = []
+    if unstarted:
+        invalid_reasons.append(
+            f"{unstarted} of {arrivals} arrival slots were never sent ({dict(missed)})"
+            ", so the offered load was below the target"
+        )
+    if not_completed:
+        invalid_reasons.append(
+            f"the outcome mix is not all COMPLETED ({not_completed}): refused or failed "
+            "payments are not throughput"
+        )
+    if not database["consistent"]:
+        invalid_reasons.append(
+            f"the ledger and wallet checks did not pass ({database['mismatches']})"
+        )
+    worst_second = counts.index(min(counts))
     return {
         "target_payments_per_second": RATE,
         "window_seconds": SECONDS,
         "scheduled_arrivals": arrivals,
         "requests_started": len(outcomes),
-        "max_in_flight": MAX_IN_FLIGHT,
+        "max_in_flight": in_flight,
+        "in_flight_requested": MAX_IN_FLIGHT,
+        "in_flight_capped_by_max_connections": in_flight < MAX_IN_FLIGHT,
         "client_timeout_seconds": HTTP_TIMEOUT,
         "billers": BILLERS,
         "offered_per_biller": arrivals // len(BILLERS),
         "unstarted": dict(missed),
-        "outcomes": dict(Counter(r.outcome for r in outcomes)),
+        "outcomes": outcome_mix,
         "completed_in_window": sum(counts),
         "completed_after_window": len(completed) - sum(counts),
         "completed_per_second_in_window": round(sum(counts) / SECONDS, 3),
         "completions_in_each_second": counts,
+        "worst_second": worst_second,
+        "worst_second_completions": min(counts),
+        "steady_state_gate_seconds": [steady_from, steady_to],
+        "steady_state_mean_completions_per_second": steady_mean,
+        "steady_state_min_completions_per_second": min(steady) if steady else 0,
+        "steady_state_floor_completions_per_second": steady_floor,
+        "sustained_floor_completions_per_second": sustained_floor,
+        "steady_state_worst_second": (
+            steady_from + steady.index(min(steady)) if steady else None
+        ),
         "elapsed_including_drain_seconds": round(elapsed, 3),
-        "sustained_target_met": min(counts) >= RATE and database["consistent"],
+        "run_valid": not invalid_reasons,
+        "invalid_reasons": invalid_reasons,
+        "sustained_target_met": bool(steady)
+        and not invalid_reasons
+        and steady_mean >= sustained_floor
+        and min(steady) >= steady_floor,
         "error_rate_percent_of_started": round(
             100 * (len(outcomes) - len(completed)) / len(outcomes), 3
         )
@@ -418,6 +512,44 @@ async def benchmark(base: str, url: str) -> dict:
     }
 
 
+def print_summary(result: dict, output: Path) -> None:
+    """Print what a reader needs to judge the number, or say there is no number."""
+    counts = result["completions_in_each_second"]
+    mix = ", ".join(
+        f"{name} {count}" for name, count in sorted(result["outcomes"].items())
+    )
+    worst = min(counts)
+    print(
+        f"started {result['requests_started']} of {result['scheduled_arrivals']} "
+        f"slots; outcomes: {mix or 'none'}; "
+        f"worst second {worst}/s at t={counts.index(worst)}s; "
+        f"in flight {result['max_in_flight']} of {result['in_flight_requested']} "
+        f"wanted (PostgreSQL max_connections {result['postgres_max_connections']})",
+        flush=True,
+    )
+    print(
+        f"steady state t={result['steady_state_gate_seconds'][0]}"
+        f"-{result['steady_state_gate_seconds'][1]}s: mean "
+        f"{result['steady_state_mean_completions_per_second']}/s, worst "
+        f"{result['steady_state_min_completions_per_second']}/s at "
+        f"t={result['steady_state_worst_second']}s; gate "
+        f"{result['sustained_floor_completions_per_second']}/s mean and no second "
+        f"under {result['steady_state_floor_completions_per_second']}/s",
+        flush=True,
+    )
+    if result["run_valid"]:
+        print(
+            f"{result['completed_per_second_in_window']:.3f} completed/s in the "
+            f"{result['window_seconds']} s window; results: {output}",
+            flush=True,
+        )
+        return
+    print("RUN NOT VALID: this run produced no throughput number", flush=True)
+    for reason in result["invalid_reasons"]:
+        print(f"  - {reason}", flush=True)
+    print(f"raw counts only, not a rate: {output}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -425,6 +557,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     url = os.environ.get("PAYLINK_LOAD_DATABASE_URL", "")
+    prepared = prepare_database(url)
+    in_flight = in_flight_budget(prepared["max_connections"])
     machine = {
         "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
         "os": platform.platform(),
@@ -433,16 +567,15 @@ def main() -> int:
         if hasattr(os, "sched_getaffinity")
         else os.cpu_count(),
         "python": platform.python_version(),
-        **prepare_database(url),
+        **prepared,
     }
     with api(url) as base:
-        result = {"environment": machine, **asyncio.run(benchmark(base, url))}
+        result = {"environment": machine, **asyncio.run(benchmark(base, url, in_flight))}
+    result["postgres_max_connections"] = prepared["max_connections"]
     args.output.write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(
-        f"{result['completed_per_second_in_window']:.3f} completed/s; results: {args.output}"
-    )
+    print_summary(result, args.output)
     return 0 if result["sustained_target_met"] else 1
 
 
