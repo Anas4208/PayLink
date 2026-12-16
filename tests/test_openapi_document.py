@@ -29,9 +29,13 @@ def test_the_schema_carries_every_operation_the_app_serves():
         if method in {"get", "post", "put", "patch", "delete"}
     ]
 
-    assert len(operations) == 27
+    assert len(operations) == 36
     assert ("/payments", "post") in operations
     assert ("/reconciliation/poll", "post") in operations
+    # FR-6 and US-24: the admin surface, nine routes over billers, services,
+    # fee rules, limits and the audit log.
+    assert ("/admin/billers", "post") in operations
+    assert ("/admin/audit", "get") in operations
 
 
 def test_every_operation_says_what_it_answers_with():

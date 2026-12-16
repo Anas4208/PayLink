@@ -1,6 +1,95 @@
 {
   "components": {
     "schemas": {
+      "AuditOut": {
+        "description": "One audit row: what happened, who claimed to do it, and why.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "actor_type": {
+            "title": "Actor Type",
+            "type": "string"
+          },
+          "after_state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After State"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "authenticated": {
+            "title": "Authenticated",
+            "type": "boolean"
+          },
+          "before_state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before State"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_type": {
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "actor_type",
+          "actor_id",
+          "authenticated",
+          "action",
+          "entity_type",
+          "entity_id",
+          "before_state",
+          "after_state",
+          "reason"
+        ],
+        "title": "AuditOut",
+        "type": "object"
+      },
       "BillOut": {
         "description": "A bill, or the statement that this service has none (US-09).",
         "properties": {
@@ -74,6 +163,90 @@
         "title": "BillOut",
         "type": "object"
       },
+      "BillerAdminOut": {
+        "description": "A biller as an admin sees it, including the ones switched off.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "protocol": {
+            "title": "Protocol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "protocol",
+          "active"
+        ],
+        "title": "BillerAdminOut",
+        "type": "object"
+      },
+      "BillerIn": {
+        "additionalProperties": false,
+        "description": "A biller an admin is adding (US-07).",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "code": {
+            "description": "The code the adapters and the catalogue know it by: uppercase letters, digits and underscores, for example ACME_UTILITIES.",
+            "pattern": "^[A-Z][A-Z0-9_]{1,15}$",
+            "title": "Code",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "REST_JSON",
+              "SOAP_XML",
+              "REST_ASYNC",
+              "FILE_CSV"
+            ],
+            "title": "Protocol",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id",
+          "code",
+          "name",
+          "protocol"
+        ],
+        "title": "BillerIn",
+        "type": "object"
+      },
       "BillerOut": {
         "description": "One biller, everything it sells, and whether the app can pay it.\n\n``adapter`` is false for a billers row nobody wrote an adapter for: the row is\nreal, it is listed, and a payment to it would fail, so the answer says which.",
         "properties": {
@@ -120,6 +293,66 @@
         ],
         "title": "BillerOutcome",
         "type": "string"
+      },
+      "BillerPatchIn": {
+        "additionalProperties": false,
+        "description": "A change to a biller. ``active`` is not here: disabling is its own action.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "REST_JSON",
+                  "SOAP_XML",
+                  "REST_ASYNC",
+                  "FILE_CSV"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "BillerPatchIn",
+        "type": "object"
       },
       "BillerStatusOut": {
         "description": "What the biller says about one of our references, asked directly.",
@@ -432,6 +665,36 @@
         "title": "DeliveryStatus",
         "type": "string"
       },
+      "DisableIn": {
+        "additionalProperties": false,
+        "description": "Switching a biller or a service off. The reason is what an auditor reads.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "DisableIn",
+        "type": "object"
+      },
       "DuePaymentOut": {
         "description": "A payment whose next re-query is due.",
         "properties": {
@@ -472,6 +735,213 @@
           "check_attempts"
         ],
         "title": "DuePaymentOut",
+        "type": "object"
+      },
+      "FeeRuleCreateIn": {
+        "additionalProperties": false,
+        "description": "A fee rule an admin is writing, with who is writing it.",
+        "properties": {
+          "actor_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "effective_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective From"
+          },
+          "kind": {
+            "enum": [
+              "FIXED",
+              "PERCENTAGE_MIN",
+              "TIERED"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "promo_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo End"
+          },
+          "promo_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo Start"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "kind",
+          "params",
+          "actor_id"
+        ],
+        "title": "FeeRuleCreateIn",
+        "type": "object"
+      },
+      "FeeRuleIn": {
+        "additionalProperties": false,
+        "description": "One fee rule: the kind picks the shape of ``params`` (see 0001's comments).",
+        "properties": {
+          "effective_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective From"
+          },
+          "kind": {
+            "enum": [
+              "FIXED",
+              "PERCENTAGE_MIN",
+              "TIERED"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "promo_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo End"
+          },
+          "promo_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo Start"
+          }
+        },
+        "required": [
+          "kind",
+          "params"
+        ],
+        "title": "FeeRuleIn",
+        "type": "object"
+      },
+      "FeeRuleOut": {
+        "description": "A fee rule as it was written.",
+        "properties": {
+          "effective_from": {
+            "format": "date",
+            "title": "Effective From",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "title": "Params",
+            "type": "object"
+          },
+          "promo_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo End"
+          },
+          "promo_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo Start"
+          },
+          "service_id": {
+            "format": "uuid",
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "service_id",
+          "kind",
+          "params",
+          "promo_start",
+          "promo_end",
+          "effective_from"
+        ],
+        "title": "FeeRuleOut",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -581,6 +1051,19 @@
         "additionalProperties": false,
         "description": "A verification level change, with the reason an operator would give.",
         "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "title": "Actor Id"
+          },
           "level": {
             "enum": [
               "BASIC",
@@ -606,6 +1089,86 @@
           "level"
         ],
         "title": "LevelIn",
+        "type": "object"
+      },
+      "LimitsIn": {
+        "additionalProperties": false,
+        "description": "New limits for one verification level (US-24).",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "daily_limit": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Daily Limit",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "single_payment_limit": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Single Payment Limit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "single_payment_limit",
+          "daily_limit"
+        ],
+        "title": "LimitsIn",
+        "type": "object"
+      },
+      "LimitsOut": {
+        "description": "One level's two limits.",
+        "properties": {
+          "daily_limit": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Daily Limit",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          },
+          "single_payment_limit": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Single Payment Limit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "single_payment_limit",
+          "daily_limit"
+        ],
+        "title": "LimitsOut",
         "type": "object"
       },
       "OutcomeIn": {
@@ -1224,6 +1787,129 @@
         "title": "ReleaseIn",
         "type": "object"
       },
+      "ServiceAdminOut": {
+        "description": "A service as an admin sees it, including the ones switched off.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "biller_code": {
+            "title": "Biller Code",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "min_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Min Amount",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required_fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Required Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "biller_code",
+          "name",
+          "min_amount",
+          "max_amount",
+          "active"
+        ],
+        "title": "ServiceAdminOut",
+        "type": "object"
+      },
+      "ServiceIn": {
+        "additionalProperties": false,
+        "description": "A service an admin is adding, with the fee rule that prices it.\n\nThe rule is not optional. A service with no rule refuses every payment to it\n(0002 refuses to migrate on one, and the core refuses to price one), so a\nservice arrives priced or it does not arrive.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "fee_rule": {
+            "$ref": "#/components/schemas/FeeRuleIn"
+          },
+          "max_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "min_amount": {
+            "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+            "examples": [
+              "250.00"
+            ],
+            "title": "Min Amount",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "required_fields": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Required Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "actor_id",
+          "name",
+          "min_amount",
+          "max_amount",
+          "fee_rule"
+        ],
+        "title": "ServiceIn",
+        "type": "object"
+      },
       "ServiceOut": {
         "description": "One service a biller sells: what it is, what it needs, what it accepts.",
         "properties": {
@@ -1268,6 +1954,94 @@
           "max_amount"
         ],
         "title": "ServiceOut",
+        "type": "object"
+      },
+      "ServicePatchIn": {
+        "additionalProperties": false,
+        "description": "A change to a service's name, range or input fields.",
+        "properties": {
+          "actor_id": {
+            "description": "Who is making the change, as the caller states it. Recorded on the audit row; not authenticated (gap 1).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "anyOf": [
+              {
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Amount"
+          },
+          "min_amount": {
+            "anyOf": [
+              {
+                "description": "An exact EGP amount with two decimals, as a string. A JSON number is refused: a float has already lost the value.",
+                "examples": [
+                  "250.00"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Amount"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "required_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Fields"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "ServicePatchIn",
         "type": "object"
       },
       "SessionOut": {
@@ -1495,6 +2269,567 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/admin/audit": {
+      "get": {
+        "description": "The audit log, newest first (US-25).\n\nRead-only: there is no route that changes or deletes a row, and the table\nrefuses both. \"Who\" on a row is the id a request claimed, and\n``authenticated`` says it was not proved.",
+        "operationId": "read_audit_admin_audit_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "entity_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entity Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "entity_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entity Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditOut"
+                  },
+                  "title": "Response Read Audit Admin Audit Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Audit",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers": {
+      "post": {
+        "description": "Add a biller (US-07). 409 when the code is already taken.",
+        "operationId": "create_biller_admin_billers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillerAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Biller",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}": {
+      "patch": {
+        "description": "Change a biller's name or protocol (US-07).",
+        "operationId": "update_biller_admin_billers__code__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BillerPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillerAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Biller",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}/disable": {
+      "post": {
+        "description": "Switch a biller off: the catalogue stops offering it and it cannot be paid.",
+        "operationId": "disable_biller_admin_billers__code__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisableIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillerAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disable Biller",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}/services": {
+      "post": {
+        "description": "Add a service to a biller, with the fee rule that prices it (US-07, US-24).",
+        "operationId": "create_service_admin_billers__code__services_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Service",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}/services/{service_id}": {
+      "patch": {
+        "description": "Change a service's name, range or input fields (US-07).",
+        "operationId": "update_service_admin_billers__code__services__service_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Service",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}/services/{service_id}/disable": {
+      "post": {
+        "description": "Switch a service off. Its fee rules stay: nothing prices a switched-off service.",
+        "operationId": "disable_service_admin_billers__code__services__service_id__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisableIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Disable Service",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/billers/{code}/services/{service_id}/fee-rules": {
+      "post": {
+        "description": "Write a fee rule for one service (US-24).\n\nA new rule applies from ``effective_from`` (today when the caller leaves it\nout), so a payment already made keeps the fee it was charged and the next one\nis priced by this rule. A rule the engine would refuse - an unknown kind, a\npromotion with no end - is a 400 here rather than a failed payment later.",
+        "operationId": "create_fee_rule_admin_billers__code__services__service_id__fee_rules_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeRuleCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeeRuleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Fee Rule",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/admin/limits/{level}": {
+      "put": {
+        "description": "Change one verification level's limits (US-24).\n\nThe level is upper-cased so \"basic\" is the level \"BASIC\", and a level that\ndoes not exist is a 404 rather than a new row: the set of levels is the\nschema's, not a caller's.",
+        "operationId": "set_limits_admin_limits__level__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "level",
+            "required": true,
+            "schema": {
+              "title": "Level",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Limits",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/billers": {
       "get": {
         "description": "Every active biller with its active services (US-08).",
@@ -1635,7 +2970,7 @@
     },
     "/customers/{customer_id}/level": {
       "post": {
-        "description": "Upgrade or downgrade a customer's verification level (US-02).",
+        "description": "Upgrade or downgrade a customer's verification level (US-02).\n\nAn admin action, so it is audited (FR-25). The actor is whoever the body\nnames; without one the row says the change came from the API itself.",
         "operationId": "change_level_customers__customer_id__level_post",
         "parameters": [
           {

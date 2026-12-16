@@ -36,6 +36,7 @@ from src.billers.models import (
     PaymentResult,
 )
 from src.broker.publisher import MessagePublisher, default_publisher
+from src.core import audit, limits
 from src.core.errors import (
     AccountBlocked,
     IdempotencyConflict,
@@ -362,6 +363,11 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     replayed=True and touch no money. Same key, different hash:
     IdempotencyConflict.
 
+    The limits (FR-18) are checked after the fee is known, because the daily
+    limit counts the total with the fee, and before the row is inserted, so a
+    refused payment leaves nothing behind. A replayed key is answered before the
+    limits are read: the payment it returns was already checked when it was made.
+
     Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
     IdempotencyConflict. Also FeeRuleError when no rule covers the service
     today, which is a configuration fault rather than a bad request: it is not
@@ -390,7 +396,11 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
             service_id=str(cmd.service_id),
             amount=cmd.amount,
         )
-        payment_id = _insert_payment(conn, cmd, fee, cmd.amount + fee)
+        # FR-18, and before anything is written: a payment over a limit is
+        # refused here, so no row exists and no biller ever sees it.
+        total = cmd.amount + fee
+        limits.enforce(conn, customer_id=cmd.customer_id, amount=cmd.amount, total=total)
+        payment_id = _insert_payment(conn, cmd, fee, total)
         _transition(
             conn,
             _lock_payment(conn, payment_id),
@@ -431,15 +441,41 @@ def _ledger_entry(
     bucket: str,
     amount: Decimal,
     reason: str,
+    *,
+    actor: audit.Actor | None = None,
 ) -> None:
+    """One money movement, and the audit row that records it (FR-25).
+
+    Every ledger row in the system is written here, which is what makes "100% of
+    money movements have an audit record" (NFR-5) a property of the code rather
+    than of remembering: the two inserts are in one transaction, so a movement
+    that cannot be recorded does not happen either.
+
+    The before and after are the bucket's balance around the row, read from the
+    ledger itself rather than from a stored column, so the audit trail shows the
+    balance move and not only the entry.
+    """
     if amount == 0:  # the schema refuses a zero row, and a zero fee is real
         return
-    conn.execute(
+    before = _balance(conn, wallet_id, bucket)
+    row = _fetchone(
+        conn,
         """
         INSERT INTO ledger_entries (wallet_id, payment_id, entry_type, bucket, amount, reason)
         VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING id
         """,
         (wallet_id, payment_id, entry_type, bucket, amount, reason),
+    )
+    audit.record(
+        conn,
+        actor=actor or audit.SYSTEM,
+        action=f"LEDGER_{entry_type}",
+        entity_type="LEDGER_ENTRY",
+        entity_id=row["id"],
+        before={"bucket": bucket, "balance": audit.money(before)},
+        after={"bucket": bucket, "balance": audit.money(before + amount)},
+        reason=reason,
     )
 
 
@@ -465,15 +501,38 @@ def _write_biller_reference(
     return replace(payment, biller_reference=result.biller_reference)
 
 
-def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult) -> Payment:
+def _complete(
+    conn: psycopg.Connection,
+    payment: Payment,
+    result: PaymentResult,
+    *,
+    actor: audit.Actor | None = None,
+) -> Payment:
     """ACCEPTED: the hold becomes the charge, the fee and the commission land."""
+    actor = actor or audit.Actor.customer(payment.customer_id)
     payment = _write_biller_reference(conn, payment, result)
     customer_wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
     platform_wallet = _wallet_id(conn, "PLATFORM")
     _ledger_entry(
-        conn, customer_wallet, payment.id, "CHARGE", "HELD", -payment.total, "payment completed"
+        conn,
+        customer_wallet,
+        payment.id,
+        "CHARGE",
+        "HELD",
+        -payment.total,
+        "payment completed",
+        actor=actor,
     )
-    _ledger_entry(conn, platform_wallet, payment.id, "FEE_INCOME", "AVAILABLE", payment.fee, "fee income")
+    _ledger_entry(
+        conn,
+        platform_wallet,
+        payment.id,
+        "FEE_INCOME",
+        "AVAILABLE",
+        payment.fee,
+        "fee income",
+        actor=actor,
+    )
     if payment.agent_id is not None:
         commission = commission_for(payment.fee)
         _ledger_entry(
@@ -484,19 +543,35 @@ def _complete(conn: psycopg.Connection, payment: Payment, result: PaymentResult)
             "AVAILABLE",
             commission,
             "agent commission",
+            actor=actor,
         )
     return _transition(conn, payment, PaymentState.COMPLETED, "the biller accepted the payment")
 
 
-def _release_held_funds(conn: psycopg.Connection, payment: Payment, reason: str) -> None:
+def _release_held_funds(
+    conn: psycopg.Connection,
+    payment: Payment,
+    reason: str,
+    *,
+    actor: audit.Actor | None = None,
+) -> None:
     """HELD -total, AVAILABLE +total: the only automatic release."""
+    actor = actor or audit.Actor.customer(payment.customer_id)
     wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
-    _ledger_entry(conn, wallet, payment.id, "HOLD_RELEASE", "HELD", -payment.total, reason)
-    _ledger_entry(conn, wallet, payment.id, "HOLD_RELEASE", "AVAILABLE", payment.total, reason)
+    _ledger_entry(
+        conn, wallet, payment.id, "HOLD_RELEASE", "HELD", -payment.total, reason, actor=actor
+    )
+    _ledger_entry(
+        conn, wallet, payment.id, "HOLD_RELEASE", "AVAILABLE", payment.total, reason, actor=actor
+    )
 
 
 def apply_biller_outcome(
-    conn: psycopg.Connection, payment_id: UUID, result: PaymentResult
+    conn: psycopg.Connection,
+    payment_id: UUID,
+    result: PaymentResult,
+    *,
+    actor: audit.Actor | None = None,
 ) -> Payment:
     """Map BillerOutcome onto the payment.
 
@@ -513,7 +588,7 @@ def apply_biller_outcome(
 
     if result.outcome is BillerOutcome.ACCEPTED:
         _require_state(payment, CALLBACK_STATES, result.outcome)
-        return _complete(conn, payment, result)
+        return _complete(conn, payment, result, actor=actor)
 
     if result.outcome is BillerOutcome.PENDING:
         _require_state(payment, CALLBACK_STATES, result.outcome)
@@ -522,7 +597,7 @@ def apply_biller_outcome(
     if result.outcome is BillerOutcome.REJECTED:
         _require_state(payment, CALLBACK_STATES, result.outcome)
         reason = result.error_message or "the biller rejected the payment"
-        _release_held_funds(conn, payment, reason)
+        _release_held_funds(conn, payment, reason, actor=actor)
         payment = _transition(
             conn,
             payment,
@@ -610,7 +685,12 @@ def _stored_not_applied(
     return CallbackResult(duplicate=False, payment=payment, applied=False, reason=reason)
 
 
-def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackResult:
+def record_callback(
+    conn: psycopg.Connection,
+    event: CallbackEvent,
+    *,
+    actor: audit.Actor | None = None,
+) -> CallbackResult:
     """Insert (biller, event_id) into processed_callbacks; on conflict return
     duplicate=True and change nothing, so a repeated callback is logged by
     existing.
@@ -643,7 +723,9 @@ def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackR
             try:
                 # A savepoint, so a refused transition keeps the callback row.
                 with conn.transaction():
-                    applied = apply_biller_outcome(conn, payment.id, _payment_result(event))
+                    applied = apply_biller_outcome(
+                        conn, payment.id, _payment_result(event), actor=actor
+                    )
             except InvalidTransition:
                 result = _stored_not_applied(
                     conn, callback_id, _lock_payment(conn, payment.id), "conflict"
@@ -659,7 +741,9 @@ def record_callback(conn: psycopg.Connection, event: CallbackEvent) -> CallbackR
 # --- the hold and the biller call -------------------------------------------
 
 
-def hold_funds(conn: psycopg.Connection, payment_id: UUID) -> Payment:
+def hold_funds(
+    conn: psycopg.Connection, payment_id: UUID, *, actor: audit.Actor | None = None
+) -> Payment:
     """INITIATED -> FUNDS_HELD.
 
     Locks the wallet row FOR UPDATE, reads the AVAILABLE balance from the
@@ -686,8 +770,13 @@ def hold_funds(conn: psycopg.Connection, payment_id: UUID) -> Payment:
                 f"payment {payment.id} needs {payment.total}, "
                 f"the wallet has {available} available"
             )
-        _ledger_entry(conn, wallet, payment.id, "HOLD", "AVAILABLE", -payment.total, "hold")
-        _ledger_entry(conn, wallet, payment.id, "HOLD", "HELD", payment.total, "hold")
+        actor = actor or audit.Actor.customer(payment.customer_id)
+        _ledger_entry(
+            conn, wallet, payment.id, "HOLD", "AVAILABLE", -payment.total, "hold", actor=actor
+        )
+        _ledger_entry(
+            conn, wallet, payment.id, "HOLD", "HELD", payment.total, "hold", actor=actor
+        )
         return _transition(conn, payment, PaymentState.FUNDS_HELD, "funds held")
 
 
@@ -743,6 +832,7 @@ def release_hold(
     *,
     reason: str,
     error_code: str | None = None,
+    actor: audit.Actor | None = None,
 ) -> Payment:
     """HELD -total, AVAILABLE +total, then SENT_TO_BILLER or UNKNOWN -> FAILED ->
     REFUNDED in one transaction.
@@ -752,7 +842,7 @@ def release_hold(
     with conn.transaction():
         payment = _lock_payment(conn, payment_id)
         _require_state(payment, CALLBACK_STATES, BillerOutcome.REJECTED)
-        _release_held_funds(conn, payment, reason)
+        _release_held_funds(conn, payment, reason, actor=actor)
         payment = _transition(
             conn,
             payment,
@@ -771,6 +861,7 @@ def refund_payment(
     reason: str,
     amount: Decimal | None = None,
     approved_by: UUID | None = None,
+    actor: audit.Actor | None = None,
 ) -> Refund:
     """FR-27 refund of a COMPLETED payment.
 
@@ -807,7 +898,16 @@ def refund_payment(
         )
         if approved_by is not None:
             wallet = _wallet_id(conn, "CUSTOMER", payment.customer_id)
-            _ledger_entry(conn, wallet, payment.id, "REFUND", "AVAILABLE", requested, reason)
+            _ledger_entry(
+                conn,
+                wallet,
+                payment.id,
+                "REFUND",
+                "AVAILABLE",
+                requested,
+                reason,
+                actor=actor or audit.Actor.admin(approved_by),
+            )
         return _refund_from_row(row)
 
 
@@ -933,6 +1033,7 @@ def top_up_card(
     amount: Decimal,
     *,
     reason: str | None = None,
+    actor: audit.Actor | None = None,
 ) -> WalletBalance:
     """Card top-up (US-04): one TOPUP_CARD row in AVAILABLE, and the new balance.
 
@@ -953,6 +1054,7 @@ def top_up_card(
             "AVAILABLE",
             amount,
             reason or "card top-up",
+            actor=actor or audit.SYSTEM,
         )
         return get_wallet_balance(conn, wallet_id)
 
@@ -964,6 +1066,7 @@ def agent_cash_top_up(
     amount: Decimal,
     *,
     reason: str | None = None,
+    actor: audit.Actor | None = None,
 ) -> WalletBalance:
     """Agent cash top-up (US-05): two rows, the agent's out and the customer's in.
 
@@ -990,11 +1093,12 @@ def agent_cash_top_up(
                 f"the agent wallet has {available} available, the top-up needs {amount}"
             )
         note = reason or "agent cash top-up"
+        actor = actor or audit.Actor.agent(agent_id)
         _ledger_entry(
-            conn, agent_wallet, None, "AGENT_CASH_DEBIT", "AVAILABLE", -amount, note
+            conn, agent_wallet, None, "AGENT_CASH_DEBIT", "AVAILABLE", -amount, note, actor=actor
         )
         _ledger_entry(
-            conn, customer_wallet, None, "AGENT_CASH_CREDIT", "AVAILABLE", amount, note
+            conn, customer_wallet, None, "AGENT_CASH_CREDIT", "AVAILABLE", amount, note, actor=actor
         )
         return get_wallet_balance(conn, customer_wallet)
 
@@ -1063,6 +1167,7 @@ def pay_bill(
     biller: BillerInterface,
     *,
     notifier: Notifier | MessagePublisher | None = None,
+    actor: audit.Actor | None = None,
 ) -> Payment:
     """The whole path: three transactions, none open across the biller call.
 
@@ -1098,7 +1203,7 @@ def pay_bill(
         return payment  # the same request again: same payment, no second biller call
 
     try:
-        hold_funds(conn, payment.id)
+        hold_funds(conn, payment.id, actor=actor)
     except InsufficientFunds as error:
         return reject_payment(
             conn, payment.id, reason=str(error), error_code="INSUFFICIENT_FUNDS"
@@ -1122,7 +1227,7 @@ def pay_bill(
 
     with conn.transaction():
         try:
-            payment = apply_biller_outcome(conn, payment.id, result)
+            payment = apply_biller_outcome(conn, payment.id, result, actor=actor)
         except InvalidTransition:
             # A callback arrived while the biller call was in flight and already
             # decided this payment.

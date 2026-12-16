@@ -35,6 +35,7 @@ ELECTROCO_TOTAL = AMOUNT + ELECTROCO_FEE
 REFERENCE = "PL7F3A9C2E4B18"
 
 TABLES = (
+    "audit_log",
     "processed_callbacks",
     "ledger_entries",
     "payment_events",

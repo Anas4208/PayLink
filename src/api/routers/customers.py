@@ -18,6 +18,7 @@ from fastapi import APIRouter
 
 from src.api.deps import Connection
 from src.api.schemas import CustomerOut, LevelIn, RegisterIn, SessionOut, SignInIn
+from src.core import audit
 from src.core.accounts import authenticate, register, set_level
 from src.core.types import VerificationLevel
 
@@ -49,12 +50,17 @@ def sign_in(payload: SignInIn, conn: psycopg.Connection = Connection) -> Session
 def change_level(
     customer_id: UUID, payload: LevelIn, conn: psycopg.Connection = Connection
 ) -> CustomerOut:
-    """Upgrade or downgrade a customer's verification level (US-02)."""
+    """Upgrade or downgrade a customer's verification level (US-02).
+
+    An admin action, so it is audited (FR-25). The actor is whoever the body
+    names; without one the row says the change came from the API itself.
+    """
     return CustomerOut.model_validate(
         set_level(
             conn,
             customer_id,
             VerificationLevel(payload.level),
             reason=payload.reason,
+            actor=audit.Actor.admin(payload.actor_id) if payload.actor_id else None,
         )
     )
