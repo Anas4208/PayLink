@@ -115,10 +115,11 @@ def test_the_payment_returns_without_waiting_for_anything_downstream(conn, seede
 
     assert payment.state is PaymentState.COMPLETED
     assert elapsed < 1.0, "the payment waited for the broker or a provider"
-    # Nothing has been delivered: this process has no worker, so the message is
-    # an event on a queue and not an SMS.
+    # Nothing has been delivered: this process has no worker, so each message is
+    # an event on a queue and not an SMS. Two of them, because a completion goes
+    # out over SMS and push (FR-22).
     assert publisher.wait_until_idle(5.0)
-    assert publisher.broker.depth(NOTIFICATION_QUEUE) == 1
+    assert publisher.broker.depth(NOTIFICATION_QUEUE) == 2
 
 
 def test_a_broker_that_never_answers_does_not_delay_the_payment(conn, seeded, ledger, monkeypatch):
@@ -137,7 +138,7 @@ def test_a_broker_that_never_answers_does_not_delay_the_payment(conn, seeded, le
 
     stuck.release.set()
     assert publisher.wait_until_idle(5.0)
-    assert len(stuck.published) == 1
+    assert len(stuck.published) == 2  # the SMS and the push beside it (FR-22)
 
 
 # --- (a) the published event becomes a delivery ----------------------------
