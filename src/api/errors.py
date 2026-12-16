@@ -7,8 +7,9 @@ client sees the same answer whichever route it reached:
     400  the request itself is wrong          ValidationError
     404  no such payment, service or wallet   NotFoundError
     409  the request is understood and refused:
-         insufficient funds, a blocked account, an illegal transition,
-         an idempotency key reused for a different body, a code already taken
+         insufficient funds, a blocked account, a payment over a limit or too
+         many in a minute, an illegal transition, an idempotency key reused for
+         a different body, a code already taken
     500  our fault, not the client's:
          a fee rule that prices nothing (FeeRuleError), the database,
          a missing DATABASE_URL
@@ -43,6 +44,7 @@ from src.core.errors import (
     LimitExceeded,
     NotFoundError,
     ReferenceExhausted,
+    VelocityExceeded,
 )
 from src.core.errors import (
     ValidationError as CoreValidationError,
@@ -64,6 +66,7 @@ CORE_ERRORS: dict[type[CoreError], tuple[int, str]] = {
     InvalidCredentials: (401, "invalid_credentials"),
     InvalidTransition: (409, "invalid_transition"),
     LimitExceeded: (409, "limit_exceeded"),
+    VelocityExceeded: (409, "velocity_exceeded"),
     ReferenceExhausted: (503, "reference_exhausted"),
     BillerNotConfigured: (500, "biller_not_configured"),
 }
@@ -83,6 +86,16 @@ def _status_for(error: CoreError) -> tuple[int, str]:
         if cls in CORE_ERRORS:
             return CORE_ERRORS[cls]
     return 500, "internal_error"
+
+
+def code_of(error: CoreError) -> str:
+    """The code a client branches on, for a caller that is not writing a response.
+
+    The refusal notice a customer is sent (src/api/routers/payments.py) names the
+    same code the HTTP answer would, so a message and the status that goes with
+    it cannot drift apart.
+    """
+    return _status_for(error)[1]
 
 
 async def core_error_handler(request: Request, error: CoreError) -> JSONResponse:
