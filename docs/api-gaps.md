@@ -11,7 +11,7 @@ serve and wrote the rest down. Anas then decided the missing service functions
 should be written here too, so this file records both: what was closed, and what
 is still missing and why.
 
-## 1. The 27 endpoints, and the service function each one calls
+## 1. The 36 endpoints, and the service function each one calls
 
 | # | Method and path | Service function |
 |---|---|---|
@@ -42,6 +42,15 @@ is still missing and why.
 | 25 | `POST /reconciliation/poll` | `polling.poll_due` |
 | 26 | `POST /reconciliation/payments/{reference}` | `polling.poll_payment` |
 | 27 | `GET /notifications/deliveries` | `notifications.service.default_notifier().deliveries` |
+| 28 | `POST /admin/billers` | `catalogue.create_biller` |
+| 29 | `PATCH /admin/billers/{code}` | `catalogue.update_biller` |
+| 30 | `POST /admin/billers/{code}/disable` | `catalogue.disable_biller` |
+| 31 | `POST /admin/billers/{code}/services` | `catalogue.create_service` (with `fees.create_rule`) |
+| 32 | `PATCH /admin/billers/{code}/services/{service_id}` | `catalogue.update_service` |
+| 33 | `POST /admin/billers/{code}/services/{service_id}/disable` | `catalogue.disable_service` |
+| 34 | `POST /admin/billers/{code}/services/{service_id}/fee-rules` | `fees.create_rule` |
+| 35 | `PUT /admin/limits/{level}` | `limits.set_limits` |
+| 36 | `GET /admin/audit` | `audit.history` |
 
 ## 2. What this branch closed
 
@@ -79,22 +88,38 @@ Needed: a token scheme (an opaque session row, or a signed token), an auth
 dependency that resolves it to a customer, and role checks for the `/ops` and
 admin routes. Until then the API is a trusted-network surface.
 
-### Gap 2: no biller or service management (US-07)
+### Gap 2: no biller or service management (US-07) - closed
 
-The catalogue reads billers and services; nothing creates, edits or disables one.
-US-07 asks an admin to add a biller with its services and input fields without a
-redeploy.
+The catalogue could be read and not written. Closed: `POST /admin/billers`,
+`PATCH /admin/billers/{code}`, `POST /admin/billers/{code}/disable`, and the same
+three for services, all on `src/catalogue.py` (`create_biller`, `update_biller`,
+`disable_biller`, `create_service`, `update_service`, `disable_service`).
 
-Needed: `catalogue.create_biller`, `catalogue.update_biller`,
-`catalogue.create_service`, `catalogue.set_service_active`.
+A service is created with the fee rule that prices it, in one transaction. A
+service with no rule is a service every payment to which fails, so it is not a
+state the API can create; `POST /admin/billers/{code}/services` therefore takes
+the rule with the service.
 
-### Gap 3: no admin fee-rule management (US-24)
+### Gap 3: no admin fee-rule management (US-24) - closed
 
-The engine has the checks a write needs (`FeeRule.strategy` refuses a promotion
-with no end date, `select_fee_rule` logs an anomaly when two rules start the same
-day), but nothing writes a rule.
+`fees.create_rule` writes a rule, and `POST /admin/billers/{code}/services/{service_id}/fee-rules`
+exposes it. The rule is validated by the engine that will price payments with it
+(`FeeRule.strategy`), so a rule that cannot be priced is a 400 rather than a
+failed payment later. `limits.set_limits` and `PUT /admin/limits/{level}` do the
+same for the two limits.
 
-Needed: `fees.create_rule` and `fees.update_rule`.
+Two things a reviewer should know before using it:
+
+* **A rule written for the same day as an existing rule does not override it.**
+  `select_fee_rule` charges the lower of two rules that start on the same day and
+  logs an anomaly (0002). A fee change therefore supersedes a rule that started
+  *earlier*; changing a fee on the day the previous rule started needs a later
+  `effective_from`. Nothing here changes that behaviour, which is deliberate:
+  charging the higher of two same-day rules is the thing the rule was written to
+  prevent.
+* **There is no `update_rule` or `delete_rule`.** A wrong rule is superseded by a
+  later one, the way `db/migrations` supersedes a migration with a new file. That
+  keeps every price that was ever charged explainable from the rows.
 
 ### Gap 4: no payment search or list (US-22)
 
@@ -195,3 +220,12 @@ changing it now would rewrite event rows that already exist.
 - **`/ops/payments` is not a customer surface.** It exposes the state machine's
   own steps for support tooling, and gap 1 is why nothing stops a customer from
   calling them.
+- **`/admin` is not a protected surface either.** Every admin write requires an
+  `actor_id` and every one of them records it, but the id is whatever the caller
+  said. Requiring it is not security; it is the difference between an audit log
+  that says who asked and one that says nothing. Until gap 1 is closed, the admin
+  routes are exactly as exposed as the rest of the API.
+- **The audit log is written where the money moves, not where the request
+  arrives.** The row is written by `payments._ledger_entry`, inside the movement's
+  own transaction, so an audit failure is a failed movement and not a warning in
+  a log nobody reads. See gap 8.
