@@ -129,11 +129,11 @@ with it.
   reading as "will be checked again", and a quote resolves the biller's adapter so
   it refuses a service nothing can pay rather than promising a price.
 
-What this does not fix, on purpose: authentication (gap 1), the velocity rule
-(gap 7), the one database transaction per request that holds a wallet row lock
-across the biller call, and the in-memory adapter state that lets a re-query
-forget a payment its biller accepted. Those are known, they are bigger than this
-change, and the last two need a redesign rather than a patch.
+What this does not fix, on purpose: authentication (gap 1), the one database
+transaction per request that holds a wallet row lock across the biller call, and
+the in-memory adapter state that lets a re-query forget a payment its biller
+accepted. Those are known, they are bigger than this change, and the last two
+need a redesign rather than a patch.
 
 ## 4. Gaps that remain
 
@@ -226,23 +226,32 @@ stack it reports nothing while the table holds the real record. The route needs 
 new contract test before it can be pointed at the table; see
 [docs/message-broker.md](message-broker.md#what-is-still-in-process-and-why).
 
-### Gap 7: no limits and no velocity rule (US-20, US-21) - limits closed, velocity open
+### Gap 7: no limits and no velocity rule (US-20, US-21) - closed
 
 `errors.LimitExceeded` existed and nothing raised it. Closed for the two limits
 FR-18 asks for: `db/migrations/0005_payment_limits.sql` holds one row per
 verification level with the single-payment and daily limits, `src/core/limits.py`
-reads and enforces them, and `create_payment` calls it before anything is
-written, so a payment over a limit is refused with a reason and never reaches a
-biller. The numbers are configuration, not constants, because US-24 asks an
-admin to change a limit without a deploy.
+reads them, and a payment over a limit is refused with a reason and never
+reaches a biller. The numbers are configuration, not constants, because US-24
+asks an admin to change a limit without a deploy.
 
-Still open: the velocity rule (FR-19, US-21, a Should). More than five payments
-in 60 seconds should block the account for ten minutes. It is a separate rule
-with its own state (a block that expires), it needs a column or a query over
-`payments`, and the decision requirements ambiguity 2 records - every attempt
-counts toward velocity, only non-rejected payments count toward the daily limit -
-means it cannot share the daily query as it stands. Nothing here implements it,
-and nothing pretends to.
+Closed for the velocity rule too, and for blocking generally (FR-19, FR-21).
+`src/core/fraud.py` is the chain of rules the brief's section 3.1 asks for: the
+account check, the velocity rule, the single-payment limit and the daily limit,
+four classes in one fixed order, composed in `build_chain`. More than five
+payments in 60 seconds refuses the sixth and sets `customers.blocked_until` ten
+minutes ahead; nothing sweeps the table, because the block lifts by itself when
+that moment passes. Blocking is no longer a psql job: `POST
+/admin/customers/{id}/block` and `.../unblock` write the block and an audit row
+naming who asked and why, and the first rule of the chain is what enforces it.
+
+Two things about the implementation are worth knowing before changing it. The
+block a velocity refusal decides on is applied by `create_payment` after the
+refused payment's transaction has rolled back, in its own transaction: a block
+written inside that transaction would be rolled back with the payment, and an
+account refused once would stay open. And the timed block sets `blocked_until`
+only, never `blocked`, because `blocked` is support's switch and nothing would
+ever switch it back off.
 
 ### Gap 8: no audit log for admin actions (US-25) - closed for money, open for identity
 
