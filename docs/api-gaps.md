@@ -128,17 +128,23 @@ stack it reports nothing while the table holds the real record. The route needs 
 new contract test before it can be pointed at the table; see
 [docs/message-broker.md](message-broker.md#what-is-still-in-process-and-why).
 
-### Gap 7: no limits and no velocity rule (US-20, US-21)
+### Gap 7: no limits and no velocity rule (US-20, US-21) - limits closed, velocity open
 
-`errors.LimitExceeded` exists and `create_payment`'s docstring says it raises it,
-but nothing raises it, and the schema has no limit or velocity columns. The daily
-limit depends on the verification level that this branch now stores, so the two
-belong together.
+`errors.LimitExceeded` existed and nothing raised it. Closed for the two limits
+FR-18 asks for: `db/migrations/0005_payment_limits.sql` holds one row per
+verification level with the single-payment and daily limits, `src/core/limits.py`
+reads and enforces them, and `create_payment` calls it before anything is
+written, so a payment over a limit is refused with a reason and never reaches a
+biller. The numbers are configuration, not constants, because US-24 asks an
+admin to change a limit without a deploy.
 
-Needed: a limit check inside `create_payment` (5,000 EGP a day for Basic, 30,000
-for Verified, read from `customers.level`) and a velocity rule (more than five
-payments in 60 s blocks for ten minutes, which needs a column or a query over
-`payments`).
+Still open: the velocity rule (FR-19, US-21, a Should). More than five payments
+in 60 seconds should block the account for ten minutes. It is a separate rule
+with its own state (a block that expires), it needs a column or a query over
+`payments`, and the decision requirements ambiguity 2 records - every attempt
+counts toward velocity, only non-rejected payments count toward the daily limit -
+means it cannot share the daily query as it stands. Nothing here implements it,
+and nothing pretends to.
 
 ### Gap 8: no audit log for admin actions (US-25) - closed for money, open for identity
 
