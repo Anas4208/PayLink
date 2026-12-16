@@ -36,7 +36,7 @@ from src.broker.factory import BrokerNotConfigured, build_broker
 from src.broker.publisher import default_publisher
 from src.core import db
 from src.core.polling import poll_due
-from src.notifications.notices import customer_notice
+from src.notifications.notices import customer_notices
 
 DEFAULT_LIMIT = 100
 
@@ -76,8 +76,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     publisher = default_publisher()
 
     def settled(connection, payment) -> None:
-        notice = customer_notice(connection, payment)
-        if notice is not None:
+        # A completion owes the receipt over both channels (FR-22).
+        for notice in customer_notices(connection, payment):
             publisher.notify(notice)
 
     try:

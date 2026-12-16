@@ -35,7 +35,7 @@ from src.broker.events import (
     notification_requested,
 )
 from src.core.polling import poll_due
-from src.notifications.notices import customer_notice
+from src.notifications.notices import customer_notices
 
 logger = logging.getLogger(__name__)
 
@@ -91,11 +91,13 @@ class ReconciliationWorker:
     # --- what the pass says -------------------------------------------------
 
     def _settled(self, conn: psycopg.Connection, payment) -> None:
-        """A payment changed state in this pass. Tell the customer if that matters."""
-        notice = customer_notice(conn, payment)
-        if notice is None:
-            return
-        self.publisher.publish(notification_requested(notice))
+        """A payment changed state in this pass. Tell the customer if that matters.
+
+        A pass that settles a payment into COMPLETED owes the receipt over both
+        channels, so this publishes every message the module returns (FR-22).
+        """
+        for notice in customer_notices(conn, payment):
+            self.publisher.publish(notification_requested(notice))
 
 
 __all__ = ["ReconciliationWorker"]

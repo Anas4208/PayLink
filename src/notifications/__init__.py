@@ -6,7 +6,9 @@ every attempt fails (section 2.6).
 
 Public interface: ``Notifier.notify(message)`` to send, ``wait_until_idle()`` and
 ``deliveries`` to see what happened, and the template functions to build a
-message. Every provider is a fake, so nothing here needs a credential.
+message - ``notices_for`` for every message one payment owes, which is two on a
+completion or a failure (FR-22: SMS and push). Every provider is a fake, so
+nothing here needs a credential.
 """
 
 from src.notifications.channels import Channel, LoggingChannel
@@ -28,6 +30,7 @@ from src.notifications.retry import RetryPolicy
 from src.notifications.service import Notifier, default_notifier
 from src.notifications.templates import (
     notice_for,
+    notices_for,
     payment_completed,
     payment_failed,
     payment_processing,
@@ -50,6 +53,7 @@ __all__ = [
     "Template",
     "default_notifier",
     "notice_for",
+    "notices_for",
     "payment_completed",
     "payment_failed",
     "payment_processing",

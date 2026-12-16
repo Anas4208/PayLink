@@ -59,7 +59,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import Message, Notifier, notice_for
+from src.notifications import Message, Notifier, notices_for
 
 logger = logging.getLogger(__name__)
 
@@ -1285,20 +1285,24 @@ def _biller_name(conn: psycopg.Connection, service_id: UUID) -> str:
     return row["name"] if row is not None else "your biller"
 
 
-def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
+def _customer_notices(conn: psycopg.Connection, payment: Payment) -> list[Message]:
     """Ask the Notifications module what this payment owes the customer.
 
-    Which states speak, and what they say, is the Notifications module's
-    decision (src/notifications/templates.py): the money core only says which
-    payment it is about, who to reach and which provider refused. A payment only
-    reaches REFUNDED from FAILED, so the refusal message cannot be sent for a
-    refund of a completed payment.
+    Which states speak, what they say, and how many channels carry them is the
+    Notifications module's decision (src/notifications/templates.py): the money
+    core only says which payment it is about, who to reach and which provider
+    refused. A payment only reaches REFUNDED from FAILED, so the refusal message
+    cannot be sent for a refund of a completed payment.
+
+    A completion and a failure owe two messages, one per channel (FR-22), which
+    is why the answer is a list: the money core notifies every message it is
+    given and never has to know which states are said twice.
 
     Built inside the payment's transaction, because it needs the customer's
     phone and the biller's name, and sent outside it, because a provider must
     never hold a transaction open.
     """
-    return notice_for(
+    return notices_for(
         payment,
         to=_customer_phone(conn, payment.customer_id),
         biller=_biller_name(conn, payment.service_id),
@@ -1329,11 +1333,12 @@ def pay_bill(
     reject_payment.
 
     A payment that ends COMPLETED, UNKNOWN or REFUNDED also tells the customer,
-    through ``notice_for``: the receipt, "being processed", or the refusal with
-    the money back. That message is handed to the publisher after the payment is
-    committed and never inside its transaction, and notify() only queues it: a
-    message that cannot be sent must not be able to fail, roll back or delay a
-    payment (section 2.7 case 5).
+    through ``notices_for``: the receipt, "being processed", or the refusal with
+    the money back. A completion and a failure are told over SMS and push
+    (FR-22), so that is two messages, and each one is handed to the publisher
+    after the payment is committed and never inside its transaction. notify()
+    only queues them: a message that cannot be sent must not be able to fail,
+    roll back or delay a payment (section 2.7 case 5).
 
     Where it goes is the publisher's business. ``default_publisher()`` is the
     broker when ``PAYLINK_BROKER_URL`` is set (Compose always sets it) and the
@@ -1376,8 +1381,9 @@ def pay_bill(
             # A callback arrived while the biller call was in flight and already
             # decided this payment.
             payment = get_payment(conn, payment_id=payment.id)
-        notice = _customer_notice(conn, payment)
+        notices = _customer_notices(conn, payment)
 
-    if notice is not None:
-        (notifier or default_publisher()).notify(notice)
+    publisher = notifier or default_publisher()
+    for notice in notices:
+        publisher.notify(notice)
     return payment
