@@ -57,13 +57,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import (
-    Message,
-    Notifier,
-    default_notifier,
-    payment_completed,
-    payment_processing,
-)
+from src.notifications import Message, Notifier, default_notifier, notice_for
 
 logger = logging.getLogger(__name__)
 
@@ -1027,22 +1021,39 @@ def _customer_phone(conn: psycopg.Connection, customer_id: UUID) -> str:
     return row["phone"]
 
 
-def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
-    """What this payment needs the customer to hear, or nothing.
+def _biller_name(conn: psycopg.Connection, service_id: UUID) -> str:
+    """The provider's name as the customer knows it, for a message about its bill.
 
-    Two states are worth a message: COMPLETED gets the receipt (section 2.2 step
-    8) and UNKNOWN is told it is being processed (section 2.7 case 2). Anything
-    else, including a rejection, is silent for now.
+    A message that says "the biller refused" leaves the customer asking which
+    one, so the name comes from the service the payment was for.
+    """
+    row = _fetchone(
+        conn,
+        "SELECT b.name FROM biller_services s JOIN billers b ON b.id = s.biller_id "
+        "WHERE s.id = %s",
+        (service_id,),
+    )
+    return row["name"] if row is not None else "your biller"
+
+
+def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
+    """Ask the Notifications module what this payment owes the customer.
+
+    Which states speak, and what they say, is the Notifications module's
+    decision (src/notifications/templates.py): the money core only says which
+    payment it is about, who to reach and which provider refused. A payment only
+    reaches REFUNDED from FAILED, so the refusal message cannot be sent for a
+    refund of a completed payment.
 
     Built inside the payment's transaction, because it needs the customer's
-    phone, and sent outside it, because a provider must never hold a transaction
-    open.
+    phone and the biller's name, and sent outside it, because a provider must
+    never hold a transaction open.
     """
-    if payment.state is PaymentState.COMPLETED:
-        return payment_completed(payment, to=_customer_phone(conn, payment.customer_id))
-    if payment.state is PaymentState.UNKNOWN:
-        return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
-    return None
+    return notice_for(
+        payment,
+        to=_customer_phone(conn, payment.customer_id),
+        biller=_biller_name(conn, payment.service_id),
+    )
 
 
 def pay_bill(

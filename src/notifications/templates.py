@@ -2,19 +2,30 @@
 
 One template, one function, so the wording lives in one place and the caller only
 says which payment it is about and where it goes. The brief's section 3.1 asks
-for templates; section 2.7 case 2 asks for the processing message and section
-2.2 step 8 for the receipt.
+for templates; section 2.7 case 2 asks for the processing message, section 2.2
+step 8 for the receipt, and US-16 for a refusal with a "mapped, clear reason".
 """
 
 from __future__ import annotations
 
-from src.core.types import Payment
+from src.core.types import Payment, PaymentState
 from src.notifications.models import ChannelKind, Message, Template
 
 SUBJECTS = {
     Template.PAYMENT_PROCESSING: "Your PayLink payment is being processed",
     Template.PAYMENT_COMPLETED: "Your PayLink payment is complete",
+    Template.PAYMENT_FAILED: "Your PayLink payment did not go through",
 }
+
+# US-16 asks for a "mapped, clear reason": the code the adapter returned picks
+# the sentence a customer can act on. A code nobody has written a sentence for
+# gets the general one, and the biller's own error_message is never copied into a
+# message, because it is written for support rather than for the person paying.
+REFUSAL_REASONS = {
+    "AQUACO_AMOUNT_ABOVE_BILL": "The amount is more than the outstanding bill for this meter.",
+}
+
+REFUSAL_FALLBACK = "The biller could not accept this payment."
 
 
 def payment_processing(
@@ -51,6 +62,53 @@ def payment_completed(
     )
 
 
+def payment_failed(
+    payment: Payment, to: str, *, biller: str, channel: ChannelKind = ChannelKind.SMS
+) -> Message:
+    """US-13 and US-16: the biller refused, the money is back, and here is why.
+
+    The amount named is the total that was held, because that is the money the
+    customer was missing and has just been given back.
+    """
+    return _render(
+        payment,
+        to,
+        channel,
+        Template.PAYMENT_FAILED,
+        (
+            f"PayLink: {biller} refused your {payment.currency} {payment.total} payment "
+            f"(reference {payment.reference}). {_refusal_reason(payment)} "
+            f"We have returned {payment.currency} {payment.total} to your wallet, "
+            "so nothing was charged."
+        ),
+    )
+
+
+def notice_for(
+    payment: Payment, *, to: str, biller: str, channel: ChannelKind = ChannelKind.SMS
+) -> Message | None:
+    """The one message this payment owes the customer, or none.
+
+    Which states speak is a decision about what we say rather than about money,
+    so it lives here with the wording. COMPLETED gets the receipt (section 2.2
+    step 8), UNKNOWN is told it is being processed (section 2.7 case 2), and
+    REFUNDED is told the biller refused it and the money is back (US-13, US-16).
+    Anything else is silent.
+    """
+    if payment.state is PaymentState.COMPLETED:
+        return payment_completed(payment, to, channel=channel)
+    if payment.state is PaymentState.UNKNOWN:
+        return payment_processing(payment, to, channel=channel)
+    if payment.state is PaymentState.REFUNDED:
+        return payment_failed(payment, to, biller=biller, channel=channel)
+    return None
+
+
+def _refusal_reason(payment: Payment) -> str:
+    """The reason in words a customer can act on, never the biller's own code."""
+    return REFUSAL_REASONS.get(payment.error_code or "", REFUSAL_FALLBACK)
+
+
 def _render(
     payment: Payment, to: str, channel: ChannelKind, template: Template, body: str
 ) -> Message:
@@ -64,4 +122,4 @@ def _render(
     )
 
 
-__all__ = ["payment_completed", "payment_processing"]
+__all__ = ["notice_for", "payment_completed", "payment_failed", "payment_processing"]

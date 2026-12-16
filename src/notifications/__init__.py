@@ -26,7 +26,12 @@ from src.notifications.providers import (
 )
 from src.notifications.retry import RetryPolicy
 from src.notifications.service import Notifier, default_notifier
-from src.notifications.templates import payment_completed, payment_processing
+from src.notifications.templates import (
+    notice_for,
+    payment_completed,
+    payment_failed,
+    payment_processing,
+)
 
 __all__ = [
     "Channel",
@@ -44,6 +49,8 @@ __all__ = [
     "SmsProvider",
     "Template",
     "default_notifier",
+    "notice_for",
     "payment_completed",
+    "payment_failed",
     "payment_processing",
 ]
