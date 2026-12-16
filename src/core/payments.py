@@ -57,14 +57,7 @@ from src.core.types import (
     RefundStatus,
     WalletBalance,
 )
-from src.notifications import (
-    Message,
-    Notifier,
-    default_notifier,
-    payment_completed,
-    payment_failed,
-    payment_processing,
-)
+from src.notifications import Message, Notifier, default_notifier, notice_for
 
 logger = logging.getLogger(__name__)
 
@@ -1044,30 +1037,23 @@ def _biller_name(conn: psycopg.Connection, service_id: UUID) -> str:
 
 
 def _customer_notice(conn: psycopg.Connection, payment: Payment) -> Message | None:
-    """What this payment needs the customer to hear, or nothing.
+    """Ask the Notifications module what this payment owes the customer.
 
-    Three states are worth a message: COMPLETED gets the receipt (section 2.2
-    step 8), UNKNOWN is told it is being processed (section 2.7 case 2), and
-    REFUNDED is told the biller refused it, why, and that the money is back
-    (US-13, US-16). A payment only reaches REFUNDED from FAILED, which is the
-    refusal and the released hold: refund_payment leaves a COMPLETED payment
-    COMPLETED. Anything else is silent.
+    Which states speak, and what they say, is the Notifications module's
+    decision (src/notifications/templates.py): the money core only says which
+    payment it is about, who to reach and which provider refused. A payment only
+    reaches REFUNDED from FAILED, so the refusal message cannot be sent for a
+    refund of a completed payment.
 
     Built inside the payment's transaction, because it needs the customer's
     phone and the biller's name, and sent outside it, because a provider must
     never hold a transaction open.
     """
-    if payment.state is PaymentState.COMPLETED:
-        return payment_completed(payment, to=_customer_phone(conn, payment.customer_id))
-    if payment.state is PaymentState.UNKNOWN:
-        return payment_processing(payment, to=_customer_phone(conn, payment.customer_id))
-    if payment.state is PaymentState.REFUNDED:
-        return payment_failed(
-            payment,
-            to=_customer_phone(conn, payment.customer_id),
-            biller=_biller_name(conn, payment.service_id),
-        )
-    return None
+    return notice_for(
+        payment,
+        to=_customer_phone(conn, payment.customer_id),
+        biller=_biller_name(conn, payment.service_id),
+    )
 
 
 def pay_bill(

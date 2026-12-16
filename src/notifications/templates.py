@@ -8,7 +8,7 @@ step 8 for the receipt, and US-16 for a refusal with a "mapped, clear reason".
 
 from __future__ import annotations
 
-from src.core.types import Payment
+from src.core.types import Payment, PaymentState
 from src.notifications.models import ChannelKind, Message, Template
 
 SUBJECTS = {
@@ -84,6 +84,26 @@ def payment_failed(
     )
 
 
+def notice_for(
+    payment: Payment, *, to: str, biller: str, channel: ChannelKind = ChannelKind.SMS
+) -> Message | None:
+    """The one message this payment owes the customer, or none.
+
+    Which states speak is a decision about what we say rather than about money,
+    so it lives here with the wording. COMPLETED gets the receipt (section 2.2
+    step 8), UNKNOWN is told it is being processed (section 2.7 case 2), and
+    REFUNDED is told the biller refused it and the money is back (US-13, US-16).
+    Anything else is silent.
+    """
+    if payment.state is PaymentState.COMPLETED:
+        return payment_completed(payment, to, channel=channel)
+    if payment.state is PaymentState.UNKNOWN:
+        return payment_processing(payment, to, channel=channel)
+    if payment.state is PaymentState.REFUNDED:
+        return payment_failed(payment, to, biller=biller, channel=channel)
+    return None
+
+
 def _refusal_reason(payment: Payment) -> str:
     """The reason in words a customer can act on, never the biller's own code."""
     return REFUSAL_REASONS.get(payment.error_code or "", REFUSAL_FALLBACK)
@@ -102,4 +122,4 @@ def _render(
     )
 
 
-__all__ = ["payment_completed", "payment_failed", "payment_processing"]
+__all__ = ["notice_for", "payment_completed", "payment_failed", "payment_processing"]
