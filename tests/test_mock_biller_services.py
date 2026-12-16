@@ -38,6 +38,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from conftest import fund_wallet
 
 from mock_billers import aquaco, electroco, netco, topupnet
 from src.api.callbacks import SIGNATURE_HEADER, _signature_is_valid
@@ -50,6 +51,9 @@ from src.billers.netco import NetCoBiller
 from src.billers.remote import FileCsvBiller, RestJsonBiller, SoapXmlBiller
 from src.billers.state import MemoryBillerState
 from src.billers.topupnet import TopUpNetBiller
+from src.core import accounts, payments
+from src.core.errors import AccountBlocked
+from src.core.types import NewPayment
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = "PL7F3A9C2E4B18"
@@ -412,3 +416,45 @@ def test_the_transport_refuses_a_name_it_does_not_know(monkeypatch):
     monkeypatch.setenv("PAYLINK_BILLER_TRANSPORT", "carrier-pigeon")
     with pytest.raises(ValueError, match="PAYLINK_BILLER_TRANSPORT"):
         build_biller("ELECTROCO")
+
+
+# --- the fraud chain, with the billers on the HTTP transport -----------------
+
+
+def test_a_fraud_refusal_never_reaches_the_biller_over_http(conn, seeded, ledger, monkeypatch):
+    """A blocked account is refused in the core, before any biller is asked.
+
+    The biller's address here is a dead port on purpose. If the fraud chain let
+    the payment through, the HTTP adapter would raise BillerUnavailable and the
+    payment would end up Unknown with the money held; a refusal from the chain
+    instead means the biller was never contacted, which is the behaviour the
+    in-process transport has and the one this transport has to keep.
+    """
+    monkeypatch.setenv("PAYLINK_BILLER_TRANSPORT", "http")
+    monkeypatch.setenv("PAYLINK_TOPUPNET_URL", "http://127.0.0.1:9")
+    fund_wallet(conn, seeded.customer_wallet, Decimal("1000.00"))
+    accounts.block_account(conn, seeded.customer_id, reason="fraud review")
+
+    biller = build_biller("TOPUPNET")
+    assert isinstance(biller, RestJsonBiller)
+
+    with pytest.raises(AccountBlocked) as refused:
+        payments.pay_bill(
+            conn,
+            NewPayment(
+                customer_id=seeded.customer_id,
+                service_id=seeded.service_id,
+                amount=Decimal("250.00"),
+                account="01001234567",
+                idempotency_key="fraud-refusal-over-http",
+                request_hash="hash",
+            ),
+            biller,
+        )
+
+    assert "blocked" in str(refused.value)
+    # Nothing was written, and the wallet was not touched: the refusal came
+    # before the hold, exactly as it does in process.
+    assert conn.execute("SELECT count(*) FROM payments").fetchone()[0] == 0
+    assert ledger(seeded.customer_wallet, "AVAILABLE") == Decimal("1000.00")
+    assert ledger(seeded.customer_wallet, "HELD") == Decimal("0.00")
