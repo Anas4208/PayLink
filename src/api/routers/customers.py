@@ -26,8 +26,12 @@ from src.core.types import Customer, VerificationLevel
 router = APIRouter(tags=["accounts"])
 
 
-def _customer_out(conn: psycopg.Connection, customer: Customer) -> CustomerOut:
+def customer_out(conn: psycopg.Connection, customer: Customer) -> CustomerOut:
     """One customer, with the wallet id the next step of a demo needs.
+
+    Public because the admin block and unblock routes answer with the same shape
+    (src/api/routers/admin.py): an account is one resource, and whether it is
+    blocked is read from the same place whichever route changed it.
 
     Nothing returned a wallet id before this, so register then top up then read
     the balance - the first three steps of any demo - needed a psql query in the
@@ -59,7 +63,7 @@ def create_customer(
     The answer carries the wallet id, so the next step of a demo - a top-up - does
     not need a query against the database to find it.
     """
-    return _customer_out(
+    return customer_out(
         conn, register_or_sign_in(conn, phone=payload.phone, password=payload.password)
     )
 
@@ -88,7 +92,7 @@ def change_level(
     An admin action, so it is audited (FR-25). The actor is whoever the body
     names; without one the row says the change came from the API itself.
     """
-    return _customer_out(
+    return customer_out(
         conn,
         set_level(
             conn,

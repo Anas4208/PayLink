@@ -3,9 +3,14 @@
 A single payment may not be more than the level's single-payment limit, and a
 customer may not pay more than the level's daily limit in one day. Both are read
 from ``payment_limits`` (db/migrations/0005_payment_limits.sql) so an admin can
-change them without a deploy (US-24), and both are checked in
-``payments.create_payment`` before anything is inserted or sent anywhere: a
-refused payment never reaches a biller.
+change them without a deploy (US-24).
+
+This module answers "what are the limits" and "what has been paid today". Which
+rule refuses a payment, and in what order the rules run, is the fraud chain's
+job: ``SinglePaymentLimitRule`` and ``DailyLimitRule`` in src/core/fraud.py are
+the two rules that ask these questions, and they are the only place a payment is
+refused for a limit. Keeping the numbers here and the refusals there is what lets
+a reviewer read the order in one file.
 
 Three decisions this module makes, all of them from docs/requirements.md and
 none of them invented here:
@@ -36,7 +41,7 @@ from uuid import UUID
 import psycopg
 
 from src.core import audit
-from src.core.errors import LimitExceeded, NotFoundError, ValidationError
+from src.core.errors import NotFoundError, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -132,42 +137,6 @@ def spent_today(
         (customer_id, list(COUNTED_STATES), LIMIT_TIMEZONE, day or today()),
     ).fetchone()
     return row[0]
-
-
-def enforce(
-    conn: psycopg.Connection,
-    *,
-    customer_id: UUID,
-    amount: Decimal,
-    total: Decimal,
-    day: date | None = None,
-) -> Limits:
-    """Refuse a payment over either limit, before anything is written.
-
-    Raises LimitExceeded with a reason a customer can act on: which limit, what
-    the limit is, and what this payment would make it. Must be called inside the
-    caller's transaction: the advisory lock that keeps two payments from passing
-    the daily check at the same time is released at the end of that transaction.
-    """
-    limits = limits_for(conn, level_of(conn, customer_id))
-    if amount > limits.single_payment:
-        raise LimitExceeded(
-            f"this payment is {amount} EGP and a {limits.level} account can pay at most "
-            f"{limits.single_payment} EGP in one payment"
-        )
-
-    # One customer, one payment at a time through this check: without the lock
-    # two requests for the same customer both read the same "spent today" and
-    # both fit under the limit.
-    conn.execute(CUSTOMER_LOCK_SQL, (str(customer_id),))
-    spent = spent_today(conn, customer_id, day=day)
-    if spent + total > limits.daily:
-        raise LimitExceeded(
-            f"this payment would make {spent + total} EGP paid today and a "
-            f"{limits.level} account can pay {limits.daily} EGP a day; "
-            f"{spent} has already been paid today"
-        )
-    return limits
 
 
 def set_limits(

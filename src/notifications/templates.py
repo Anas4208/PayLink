@@ -17,6 +17,7 @@ SUBJECTS = {
     Template.PAYMENT_PROCESSING: "Your PayLink payment is being processed",
     Template.PAYMENT_COMPLETED: "Your PayLink payment is complete",
     Template.PAYMENT_FAILED: "Your PayLink payment did not go through",
+    Template.PAYMENT_REFUSED: "PayLink could not take that payment",
 }
 
 # US-16 asks for a "mapped, clear reason": the code the adapter returned picks
@@ -28,6 +29,20 @@ REFUSAL_REASONS = {
 }
 
 REFUSAL_FALLBACK = "The biller could not accept this payment."
+
+# A payment refused before it was made (FR-18, FR-19, FR-21) says nothing about a
+# biller: nothing was sent anywhere and nothing was held. So it gets its own
+# lead-in and then the reason the core refused it, in the core's own words, which
+# name the numbers a customer needs ("a BASIC account can pay at most 1000.00 EGP
+# in one payment"). One sentence per rule would only repeat that in other words.
+REFUSAL_LEAD = "PayLink could not take this payment."
+
+# The one thing a refusal cannot say for itself: what to do about it. Keyed by
+# the same code the HTTP answer carries ("account_blocked" in
+# src/api/errors.py), so the message and the status cannot drift apart.
+REFUSAL_ADVICE = {
+    "account_blocked": "Contact support if you think that is wrong.",
+}
 
 
 def payment_processing(
@@ -82,6 +97,42 @@ def payment_failed(
             f"(reference {payment.reference}). {_refusal_reason(payment)} "
             f"We have returned {payment.currency} {payment.total} to your wallet, "
             "so nothing was charged."
+        ),
+    )
+
+
+def payment_refused(
+    *,
+    to: str,
+    code: str,
+    detail: str,
+    channel: ChannelKind = ChannelKind.SMS,
+) -> Message:
+    """US-21 and US-23: a payment refused before it was made, and why.
+
+    There is no payment here and nothing was held, so this never promises a
+    refund: it says the payment was not taken and repeats the reason in the
+    core's own words, because "your payment was refused" on its own tells a
+    customer nothing they can act on.
+    """
+    body = " ".join(
+        part
+        for part in (
+            REFUSAL_LEAD,
+            _sentence(detail),
+            REFUSAL_ADVICE.get(code, ""),
+        )
+        if part
+    )
+    return Message(
+        to=to,
+        template=Template.PAYMENT_REFUSED,
+        body=body,
+        channel=channel,
+        subject=(
+            SUBJECTS[Template.PAYMENT_REFUSED]
+            if channel is ChannelKind.EMAIL
+            else None
         ),
     )
 
@@ -143,6 +194,20 @@ def _on_push(message: Message) -> Message:
     """The same message on the push channel: same words, same reference, same clock."""
     return replace(message, channel=ChannelKind.PUSH)
 
+def _sentence(text: str) -> str:
+    """The text with a capital first letter and one full stop at the end.
+
+    The core's refusal reasons are written as clauses ("this payment is 1000.01
+    EGP and a BASIC account can pay at most 1000.00 EGP in one payment"), because
+    that is how they read in an HTTP body. In a sentence they need a capital and
+    a full stop, and the last one may already have its stop.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    sentence = stripped[0].upper() + stripped[1:]
+    return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
+
 
 def _refusal_reason(payment: Payment) -> str:
     """The reason in words a customer can act on, never the biller's own code."""
@@ -169,4 +234,5 @@ __all__ = [
     "payment_completed",
     "payment_failed",
     "payment_processing",
+    "payment_refused",
 ]

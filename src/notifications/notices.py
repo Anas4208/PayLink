@@ -21,7 +21,7 @@ import psycopg
 
 from src.core.types import Payment
 from src.notifications.models import Message
-from src.notifications.templates import notices_for
+from src.notifications.templates import notices_for, payment_refused
 
 
 def customer_phone(conn: psycopg.Connection, customer_id) -> str:
@@ -53,4 +53,28 @@ def customer_notices(conn: psycopg.Connection, payment: Payment) -> list[Message
     )
 
 
-__all__ = ["biller_name", "customer_notices", "customer_phone"]
+def refusal_notice(
+    conn: psycopg.Connection, *, customer_id, code: str, detail: str
+) -> Message:
+    """What a customer is told when a payment is refused before it exists.
+
+    The fraud chain (FR-18, FR-19, FR-21) refuses a payment before a row is
+    written, so there is no payment for ``customer_notices`` to describe and no
+    later state change that would send one. The caller that has the refusal in
+    hand asks for this instead, and the wording still comes from
+    src/notifications/templates.py.
+
+    One message, over SMS, and not a list: FR-22 names a completion and a failure
+    for the second channel, and a payment that was never made is neither.
+    """
+    return payment_refused(
+        to=customer_phone(conn, customer_id), code=code, detail=detail
+    )
+
+
+__all__ = [
+    "biller_name",
+    "customer_notices",
+    "customer_phone",
+    "refusal_notice",
+]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -17,6 +18,7 @@ from uuid import UUID
 import psycopg
 from fastapi import APIRouter, Header, Response
 
+from src.api import errors
 from src.api.deps import Connection
 from src.api.lookup import payment_at
 from src.api.routing import biller_for_service
@@ -34,6 +36,8 @@ from src.api.schemas import (
 )
 from src.billers.interface import DEFAULT_DEADLINE_SECONDS
 from src.billers.registry import build_biller
+from src.broker.publisher import default_publisher
+from src.core.errors import AccountBlocked, CoreError, LimitExceeded, VelocityExceeded
 from src.core.fees import quote_fee, select_fee_rule
 from src.core.payments import (
     approve_refund,
@@ -46,8 +50,17 @@ from src.core.payments import (
 )
 from src.core.polling import biller_code
 from src.core.types import NewPayment
+from src.notifications.notices import refusal_notice
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/payments", tags=["payments"])
+
+# The refusals that stop a payment before it exists: a blocked account, the
+# velocity rule, and the two limits. Nothing was held and nothing was sent, so
+# the customer is told why by this module - the money core's own notice step
+# describes a payment, and there is no payment to describe.
+REFUSALS = (AccountBlocked, VelocityExceeded, LimitExceeded)
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 MONEY_QUANTUM = Decimal("0.01")
@@ -69,6 +82,31 @@ def canonical_hash(payload: CreatePaymentIn) -> str:
     }
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def tell_the_customer(
+    conn: psycopg.Connection, customer_id: UUID, refusal: CoreError
+) -> None:
+    """Send the reason a payment was refused, and never let the send matter.
+
+    The code comes from the same mapping that writes the HTTP answer, so the
+    message and the status say the same thing. Best effort on purpose: section
+    2.7 case 5 says a message must never fail, roll back or delay a payment, and
+    a refusal is no different.
+    """
+    try:
+        default_publisher().notify(
+            refusal_notice(
+                conn,
+                customer_id=customer_id,
+                code=errors.code_of(refusal),
+                detail=str(refusal),
+            )
+        )
+    except Exception:  # noqa: BLE001 - a message must not turn a refusal into a 500
+        logger.exception(
+            "could not tell customer %s why a payment was refused", customer_id
+        )
 
 
 def command(payload: CreatePaymentIn, idempotency_key: str) -> NewPayment:
@@ -103,7 +141,11 @@ def create(
     201 for a new payment, 200 for a key that was already used with the same
     body: the stored payment comes back and nothing moves a second time.
     """
-    result = create_payment(conn, command(payload, idempotency_key))
+    try:
+        result = create_payment(conn, command(payload, idempotency_key))
+    except REFUSALS as refusal:
+        tell_the_customer(conn, payload.customer_id, refusal)
+        raise
     if result.replayed:
         response.status_code = 200
     return CreatedPaymentOut(
@@ -153,9 +195,13 @@ def pay(
     stored payment and never calls the biller twice.
     """
     biller = biller_for_service(conn, payload.service_id)
-    return PaymentOut.model_validate(
-        pay_bill(conn, command(payload, idempotency_key), biller)
-    )
+    try:
+        return PaymentOut.model_validate(
+            pay_bill(conn, command(payload, idempotency_key), biller)
+        )
+    except REFUSALS as refusal:
+        tell_the_customer(conn, payload.customer_id, refusal)
+        raise
 
 
 @router.get("/{reference}", response_model=PaymentOut)

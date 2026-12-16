@@ -34,6 +34,7 @@ from src.notifications.templates import (
     payment_completed,
     payment_failed,
     payment_processing,
+    payment_refused,
 )
 
 __all__ = [
@@ -57,4 +58,5 @@ __all__ = [
     "payment_completed",
     "payment_failed",
     "payment_processing",
+    "payment_refused",
 ]

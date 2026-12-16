@@ -36,15 +36,15 @@ from src.billers.models import (
     PaymentResult,
 )
 from src.broker.publisher import MessagePublisher, default_publisher
-from src.core import audit, limits
+from src.core import audit, fraud
 from src.core.errors import (
-    AccountBlocked,
     IdempotencyConflict,
     InsufficientFunds,
     InvalidTransition,
     NotFoundError,
     ReferenceExhausted,
     ValidationError,
+    VelocityExceeded,
 )
 from src.core.fees import FeeRule, commission_for, fee_for_service
 from src.core.types import (
@@ -335,20 +335,6 @@ def _insert_payment(
     )
 
 
-def _require_customer(conn: psycopg.Connection, customer_id: UUID) -> None:
-    """The account exists and may pay: not blocked, and not blocked until later."""
-    customer = _fetchone(
-        conn, "SELECT blocked, blocked_until FROM customers WHERE id = %s", (customer_id,)
-    )
-    if customer is None:
-        raise NotFoundError(f"no customer {customer_id}")
-    blocked_until = customer["blocked_until"]
-    if customer["blocked"] or (
-        blocked_until is not None and blocked_until > datetime.now(timezone.utc)
-    ):
-        raise AccountBlocked("this customer account is blocked")
-
-
 def require_service(conn: psycopg.Connection, service_id: UUID, amount: Decimal) -> None:
     """The service exists, is on, and the amount is inside its range.
 
@@ -398,6 +384,25 @@ def fee_rules_for_service(conn: psycopg.Connection, service_id: UUID) -> list[Fe
 
 
 def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
+    """Create one payment, and keep the fraud block a refusal decides on.
+
+    Two transactions, in this order, because a block cannot live in the
+    transaction that is about to roll back: ``_create_payment`` refuses the
+    payment, its transaction rolls back with everything in it, and the account
+    block the velocity rule decided on is then written on its own. Without that
+    second step an account that tripped the rule would be refused once and stay
+    open, which is the state US-21 says must not happen.
+
+    Raises everything ``_create_payment`` raises, unchanged.
+    """
+    try:
+        return _create_payment(conn, cmd)
+    except VelocityExceeded as refusal:
+        fraud.apply_block(conn, refusal)
+        raise
+
+
+def _create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     """Read the service, ask the fee engine what it costs, insert the payment in
     INITIATED with its first event.
 
@@ -405,16 +410,17 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
     replayed=True and touch no money. Same key, different hash:
     IdempotencyConflict.
 
-    The limits (FR-18) are checked after the fee is known, because the daily
-    limit counts the total with the fee, and before the row is inserted, so a
-    refused payment leaves nothing behind. A replayed key is answered before the
-    limits are read: the payment it returns was already checked when it was made.
+    The fraud chain (FR-18, FR-19, FR-21 in src/core/fraud.py) runs after the fee
+    is known, because the daily limit counts the total with the fee, and before
+    the row is inserted, so a refused payment leaves nothing behind. A replayed
+    key is answered before the chain runs: the payment it returns was already
+    checked when it was made.
 
-    Raises NotFoundError, ValidationError, AccountBlocked, LimitExceeded,
-    IdempotencyConflict. Also FeeRuleError when no rule covers the service
-    today, which is a configuration fault rather than a bad request: it is not
-    a CoreError, so the API layer answers it as a server error and nobody is
-    charged a fee nobody chose.
+    Raises NotFoundError, ValidationError, AccountBlocked, VelocityExceeded,
+    LimitExceeded, IdempotencyConflict. Also FeeRuleError when no rule covers
+    the service today, which is a configuration fault rather than a bad request:
+    it is not a CoreError, so the API layer answers it as a server error and
+    nobody is charged a fee nobody chose.
     """
     with conn.transaction():
         replay = _fetchone(
@@ -430,7 +436,12 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
                 )
             return CreateResult(payment=payment_from_row(replay), replayed=True)
 
-        _require_customer(conn, cmd.customer_id)
+        # The account rule on its own, before the service and the fee: an account
+        # that cannot pay is refused as blocked rather than as a bad amount. The
+        # rest of the chain needs the total, which only exists once the fee engine
+        # has priced the service, so it runs below - and its first rule is this
+        # same check, which is what makes the chain complete on its own.
+        fraud.refuse_blocked_account(conn, cmd.customer_id)
         require_service(conn, cmd.service_id, cmd.amount)
 
         fee = fee_for_service(
@@ -438,10 +449,16 @@ def create_payment(conn: psycopg.Connection, cmd: NewPayment) -> CreateResult:
             service_id=str(cmd.service_id),
             amount=cmd.amount,
         )
-        # FR-18, and before anything is written: a payment over a limit is
-        # refused here, so no row exists and no biller ever sees it.
+        # FR-18, FR-19 and FR-21 as one chain (src/core/fraud.py), and before
+        # anything is written: a payment the chain refuses leaves no row behind
+        # and no biller ever sees it. The total is what the daily limit counts.
         total = cmd.amount + fee
-        limits.enforce(conn, customer_id=cmd.customer_id, amount=cmd.amount, total=total)
+        fraud.enforce(
+            conn,
+            customer_id=cmd.customer_id,
+            amount=cmd.amount,
+            total=total,
+        )
         try:
             payment_id = _insert_payment(conn, cmd, fee, total)
         except _ConcurrentReplay:
