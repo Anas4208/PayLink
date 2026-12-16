@@ -255,6 +255,19 @@ class RefundOut(BaseModel):
     decided_at: datetime | None
 
 
+class RefundApproveIn(BaseModel):
+    """Approving a REQUESTED refund: who approved it, and why if they said.
+
+    ``approved_by`` is an admin_users id, the same claim a refund body carries
+    today: nothing authenticates a caller yet (docs/api-gaps.md, gap 1).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    approved_by: UUID
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+
+
 # --- the state machine's own steps (support tooling) ------------------------
 
 

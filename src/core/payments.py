@@ -159,14 +159,40 @@ def _balance(conn: psycopg.Connection, wallet_id: UUID, bucket: str) -> Decimal:
     return row["balance"]
 
 
-def _refunded_total(conn: psycopg.Connection, payment_id: UUID) -> Decimal:
+def _refunded_total(
+    conn: psycopg.Connection, payment_id: UUID, *, exclude: UUID | None = None
+) -> Decimal:
+    """The money this payment is already committed to refunding.
+
+    A REQUESTED refund has moved nothing yet, but it is a promise against the
+    same money, so it counts here: two requests can never both be paid. The one
+    row that must not count is the row being approved, which is what ``exclude``
+    is for (US-30).
+    """
     row = _fetchone(
         conn,
         "SELECT coalesce(sum(amount), 0) AS total FROM refunds "
-        "WHERE payment_id = %s AND status <> 'REJECTED'",
-        (payment_id,),
+        "WHERE payment_id = %s AND status <> 'REJECTED' "
+        "AND (%s::uuid IS NULL OR id <> %s::uuid)",
+        (payment_id, exclude, exclude),
     )
     return row["total"]
+
+
+def _pending_refund_hint(conn: psycopg.Connection, payment_id: UUID) -> str:
+    """Where to approve the refund that is holding part of this payment."""
+    row = _fetchone(
+        conn,
+        "SELECT id FROM refunds WHERE payment_id = %s AND status = 'REQUESTED' "
+        "ORDER BY requested_at LIMIT 1",
+        (payment_id,),
+    )
+    if row is None:
+        return ""
+    return (
+        f"; refund {row['id']} is REQUESTED for this payment and can be approved "
+        "with POST /payments/{reference}/refunds/{refund_id}/approve"
+    )
 
 
 def _refund_from_row(row: dict) -> Refund:
@@ -919,6 +945,7 @@ def refund_payment(
             raise ValidationError(
                 f"refunds for payment {payment.id} would total {already + requested}, "
                 f"more than the {payment.amount} paid"
+                + _pending_refund_hint(conn, payment.id)
             )
         status = RefundStatus.PAID if approved_by is not None else RefundStatus.REQUESTED
         row = _fetchone(
@@ -944,6 +971,70 @@ def refund_payment(
                 actor=actor or audit.Actor.admin(approved_by),
             )
         return _refund_from_row(row)
+
+
+REFUND_COLUMNS = (
+    "id, payment_id, amount, status, reason, approved_by, requested_at, decided_at"
+)
+
+
+def approve_refund(
+    conn: psycopg.Connection,
+    payment_id: UUID,
+    refund_id: UUID,
+    *,
+    approved_by: UUID,
+    reason: str | None = None,
+    actor: audit.Actor | None = None,
+) -> Refund:
+    """Approve a REQUESTED refund: PAID, and the customer wallet is credited (US-30).
+
+    The cap counts every refund that has not been rejected *except this row*. That
+    is the whole of the old bug: the request was counted against itself, so a full
+    refund could never be approved - only a smaller one than was asked for.
+
+    Raises NotFoundError, InvalidTransition, ValidationError.
+    """
+    with conn.transaction():
+        payment = _lock_payment(conn, payment_id)
+        row = _fetchone(
+            conn,
+            f"SELECT {REFUND_COLUMNS} FROM refunds "
+            "WHERE id = %s AND payment_id = %s FOR UPDATE",
+            (refund_id, payment.id),
+        )
+        if row is None:
+            raise NotFoundError(f"no refund {refund_id} for payment {payment.id}")
+        refund = _refund_from_row(row)
+        if refund.status is not RefundStatus.REQUESTED:
+            raise InvalidTransition(
+                f"only a REQUESTED refund can be approved, not {refund.status.value}"
+            )
+        already = _refunded_total(conn, payment.id, exclude=refund.id)
+        if already + refund.amount > payment.amount:
+            raise ValidationError(
+                f"refunds for payment {payment.id} would total {already + refund.amount}, "
+                f"more than the {payment.amount} paid"
+            )
+        if _fetchone(conn, "SELECT 1 FROM admin_users WHERE id = %s", (approved_by,)) is None:
+            raise NotFoundError(f"no admin {approved_by} to approve this refund")
+        decided = _fetchone(
+            conn,
+            "UPDATE refunds SET status = %s, approved_by = %s, decided_at = now() "
+            f"WHERE id = %s RETURNING {REFUND_COLUMNS}",
+            (RefundStatus.PAID.value, approved_by, refund.id),
+        )
+        _ledger_entry(
+            conn,
+            _wallet_id(conn, "CUSTOMER", payment.customer_id),
+            payment.id,
+            "REFUND",
+            "AVAILABLE",
+            refund.amount,
+            reason or refund.reason,
+            actor=actor or audit.Actor.admin(approved_by),
+        )
+        return _refund_from_row(decided)
 
 
 def get_payment(
