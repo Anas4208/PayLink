@@ -164,6 +164,33 @@ def register(conn: psycopg.Connection, *, phone: str, password: str) -> Customer
     return customer_from_row(row)
 
 
+def register_or_sign_in(
+    conn: psycopg.Connection, *, phone: str, password: str
+) -> Customer:
+    """Register a customer, or hand back the account an earlier copy of the same
+    registration already made.
+
+    A registration can arrive twice: a client that sent it again after the
+    answer was lost, a form submitted twice, a terminal that echoed a command.
+    The second copy has nothing left to do, and refusing it with "this phone
+    number is already registered" tells the person their own new account belongs
+    to somebody else.
+
+    So when the password proves the number is theirs, the answer is the account
+    that is already there. A password that does not match is somebody else's
+    number, and that still raises DuplicateAccount.
+    """
+    try:
+        return register(conn, phone=phone, password=password)
+    except DuplicateAccount:
+        try:
+            return authenticate(conn, phone=phone, password=password)
+        except InvalidCredentials as error:
+            raise DuplicateAccount(
+                "this phone number is already registered"
+            ) from error
+
+
 def authenticate(conn: psycopg.Connection, *, phone: str, password: str) -> Customer:
     """The customer this phone number and password belong to.
 

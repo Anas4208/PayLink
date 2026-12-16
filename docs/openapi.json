@@ -2928,7 +2928,7 @@
     },
     "/customers": {
       "post": {
-        "description": "Register a customer at the basic level, with an empty wallet (US-01).",
+        "description": "Register a customer at the basic level, with an empty wallet (US-01).\n\nA registration that arrives a second time with the same password is the same\nperson asking for the account the first copy already created, so it answers\n201 with that account instead of a 409 that reads as \"somebody else has your\nnumber\". A different password for the same phone is still 409 phone_taken.",
         "operationId": "create_customer_customers_post",
         "requestBody": {
           "content": {
