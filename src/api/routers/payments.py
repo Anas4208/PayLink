@@ -117,8 +117,11 @@ def quote(payload: QuoteIn, conn: psycopg.Connection = Connection) -> QuoteOut:
 
     The same three steps a payment runs: the service check, the rule that prices
     it today, and the fee itself. A quote that a payment would refuse is refused
-    here first, with the same status code.
+    here first, with the same status code. The biller's adapter is resolved too,
+    because a service whose biller has none is a payment that fails after the
+    money is held: the quote is where that has to be visible.
     """
+    biller_for_service(conn, payload.service_id)
     require_service(conn, payload.service_id, payload.amount)
     rule = select_fee_rule(
         fee_rules_for_service(conn, payload.service_id),
