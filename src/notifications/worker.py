@@ -42,7 +42,7 @@ from src.notifications.models import (
     NotificationError,
 )
 from src.notifications.retry import RetryPolicy
-from src.notifications.store import DeliveryStore
+from src.notifications.store import DeliveryRejected, DeliveryStore
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,18 @@ class NotificationWorker:
             logger.error("dropping an unusable notification event: %s", error)
             return True
 
-        record = self.store.claim(message)
+        try:
+            record = self.store.claim(message)
+        except DeliveryRejected as error:
+            # The four attempts below are counted on the delivery row, and this is
+            # the row that cannot be written, so no attempt can ever be counted and
+            # the retry policy never starts. Acknowledging is the only answer that
+            # ends it: a nack puts the event back at the head of the queue, and at
+            # prefetch 1 nothing behind it is delivered either. The ERROR line is
+            # the record of the message that was dropped, and it names it.
+            logger.error("dropping a notification the database will not store: %s", error)
+            return True
+
         if record.status is not DeliveryStatus.PENDING:
             # A redelivery, or the same fact published twice. The answer is
             # already known, and saying it twice is worse than saying it once.

@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 
 from scripts.migrate import MigrationError, discover, run_up
 from src.core import db
+from src.notifications.models import Template
 
 
 @pytest.fixture()
@@ -162,6 +163,29 @@ def test_an_existing_rule_keeps_the_day_it_was_written(scratch, tmp_path):
         ).fetchone()[0]
 
     assert backfilled == date(2026, 1, 5)
+
+
+def test_every_template_the_code_can_produce_can_be_stored(scratch):
+    """The template check must match src/notifications/models.py, not lag behind it.
+
+    0003 wrote three templates and the code has four, so a refused payment's
+    message could never be stored: the insert raised CheckViolation, the worker
+    requeued the event for ever, and the customer was never told (0006). This asks
+    the database about every value the enum has, so the next template added
+    without a migration fails here instead of in the worker.
+    """
+    apply(discover(), StringIO())
+
+    insert = (
+        "INSERT INTO notification_deliveries "
+        "(message_key, channel, template, recipient, body) "
+        "VALUES (%s, 'sms', %s, '+201000000001', 'body')"
+    )
+    with psycopg.connect(db.database_url(), autocommit=True) as conn:
+        for template in Template:
+            conn.execute(insert, (f"template:{template.value}", template.value))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(insert, ("template:unknown", "not_a_template"))
 
 
 def test_a_promotion_without_an_end_is_refused_by_the_database(scratch):
