@@ -11,7 +11,12 @@ serve and wrote the rest down. Anas then decided the missing service functions
 should be written here too, so this file records both: what was closed, and what
 is still missing and why.
 
-## 1. The 40 endpoints, and the service function each one calls
+## 1. The endpoints, and the service function each one calls
+
+The table was written when this layer had 40 routes. Two were added after it, at
+the end of the table: blocking and unblocking a customer (US-23), which is what
+support needs when the velocity rule blocks an account. The app and
+`docs/openapi.json` now expose 42 paths and 42 operations.
 
 | # | Method and path | Service function |
 |---|---|---|
@@ -55,6 +60,8 @@ is still missing and why.
 | 38 | `POST /admin/billers/{code}/enable` | `catalogue.enable_biller` |
 | 39 | `POST /admin/billers/{code}/services/{service_id}/enable` | `catalogue.enable_service` |
 | 40 | `POST /agents` | `accounts.create_agent` |
+| 41 | `POST /admin/customers/{customer_id}/block` | `accounts.block_account` |
+| 42 | `POST /admin/customers/{customer_id}/unblock` | `accounts.unblock_account` |
 
 ## 2. What this branch closed
 
@@ -203,15 +210,24 @@ exactly those queries.
 
 Needed: `payments.search(conn, customer_id=None, state=None, since=None, until=None, limit=...)`.
 
-### Gap 5: reconciliation is the re-query pass, not the settlement file (US-29)
+### Gap 5: reconciliation is the re-query pass, not the settlement file (US-29) - closed
 
-There is no settlement reader and no comparison function, and no `settlement`
-module anywhere in `src`. `/reconciliation` exposes the 1/5/15 minute re-query
-pass, which is the other half of the same story.
+There was no settlement reader and no comparison function. `/reconciliation`
+exposed the 1/5/15 minute re-query pass, which is the other half of the same
+story.
 
-Needed: a `settlement` module that reads the file and returns the three difference
-lists (in the file but not Completed, Completed but not in the file, amount
-mismatch).
+Closed by `src/core/settlement.py`: it reads the biller's CSV, compares it with
+our own rows and returns the three difference lists the requirement names (in the
+file but not completed, completed but not in the file, amount mismatch), and it
+changes no payment: a difference is flagged for support. The comparison runs
+from the command line, `python -m scripts.reconcile --biller NETCO --file ...`,
+and there is no HTTP route for it. `POST /reconciliation/payments/{reference}`
+is the single-payment re-query of row 26 above: it asks the biller about one
+payment and never reads a settlement file. `tests/test_hard_case_7_reconciliation.py`
+covers the case the brief writes down,
+a payment the file lists that PayLink holds as `Failed`. The file format is an
+assumption (CSV with a header, keyed on our reference) because the brief does not
+fix one.
 
 ### Gap 6: notifications are not persisted (closed by the broker step)
 
