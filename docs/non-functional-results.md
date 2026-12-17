@@ -1,11 +1,11 @@
 # PayLink non-functional requirements: measured results
 
-The first six rows are the expected requirements in section 3.3 of the student brief. NFR-7 is an extra requirement in [PayLink's requirements](requirements.md#5-non-functional-requirements-measurable). The suite and focused outage recheck include main through `ed7513ac9b42e28e49c65b5b66c691ee2107635e`. The historical load and same-wallet measurements used the earlier application at `57d056af5406d8322c44721a6d6402ab83140160`; neither was rerun on the later tree.
+The first six rows are the expected requirements in section 3.3 of the student brief. NFR-7 is an extra requirement in [PayLink's requirements](requirements.md#5-non-functional-requirements-measurable). The suite and focused outage recheck include main through `ed7513ac9b42e28e49c65b5b66c691ee2107635e`. The historical load and same-wallet measurements used the earlier application at `57d056af5406d8322c44721a6d6402ab83140160`; the current NFR-2 run was made on main after the harness fix (#41, `f828666`) and mock-biller state fix (#42, `615b88e`) were merged.
 
 | Requirement | Target | Measured result |
 |---|---|---|
 | NFR-1 Correctness | 0 double charges and 0 negative balances in duplicate and concurrency tests | **0 double charges and 0 negative end balances** in the covered cases. The duplicate test observed 2 submissions, 1 payment row and 1 mock biller call. The balance race observed 2 submissions, 1 completion and 1 rejection, with both wallet buckets at EGP 0.00. See [hard-case tests](../tests/test_money_core.py) and [HTTP idempotency tests](../tests/test_idempotency_concurrency.py). |
-| NFR-2 Performance | 100 completed payments/s for 60 seconds against mock billers | **35.933 completed/s** on the single-vCPU setup below. **Target not met.** The load reached 2,156 completions in the window, 128 after it, and 0 of the 60 one-second buckets reached 100. |
+| NFR-2 Performance | 100 completed payments/s for 60 seconds against mock billers | **99.967 completed/s** in the current run: **6,000 of 6,000 payments** completed in the 60-second window at 100 payments/s offered. The steady-state mean was **99.982/s**, with a worst second of **99/s**. **Target met.** |
 | NFR-3 Resilience | One biller outage does not stop payments to other billers | **3/3 healthy billers completed** while ElectroCo was waiting, on separate customer wallets. **1/1 outage payment** returned `UNKNOWN` with its hold intact. **Partial:** in a separate same-wallet check, a healthy AquaCo payment waited about 3 seconds for the ElectroCo request to time out. |
 | NFR-4 Modifiability | Adding a biller touches only Biller Integration and configuration | **0 files changed in the money core or API** in the initial NetCo commit (`e2b144183a6ea0d053d38e3a7708306fa301e44f`): 1 adapter, 1 registry file, 1 environment template and 2 test files. The [containment test](../tests/test_hard_case_8_new_biller.py) found 2 production Python files mentioning NetCo, both under `src/billers/`. |
 | NFR-5 Auditability | 100% of money movements have a corresponding audit entry with who, when and why | **9,256/9,256 (100%)** of the benchmark database's ledger entries had a matching audit entry, including top-ups, holds, charges and fees. A follow-up query on the same database found **0** entries without a match with actor type, timestamp and reason. This sample does not measure every other movement, such as refunds and cash top-ups. |
@@ -22,9 +22,19 @@ PAYLINK_LOAD_DATABASE_URL=postgresql://paylink:paylink@127.0.0.1:5432/paylink_lo
 
 The command refuses a database with existing user objects, applies the five migrations and four seeds, runs a private single-worker Uvicorn server, and creates and funds 120 synthetic customer wallets. It writes `/tmp/paylink-load-results.json` by default; use `--output` to change the path. Use a fresh database for each run. The benchmark does not run under pytest or CI and does not count toward their coverage. Exit code `1` with a written report means the sustained target or integrity check failed; the results file still records what happened.
 
-The generator schedules one arrival per 10 ms slot for 60 seconds, with up to 128 HTTP requests in flight. It records past-due and full slots instead of queueing a catch-up burst. All requests have distinct keys and use `POST /payments/pay` with a bill amount of EGP 10.00 and no agent. Work is split between the two synchronous mocks in normal mode, ElectroCo v1 and AquaCo. TopUpNet and NetCo normally accept work and settle later, so the load run does not count them as completed payments. Setup and post-run verification are outside the measured window. No retries are used; completions after the window are reported separately.
+The generator schedules one arrival per 10 ms slot for 60 seconds, with up to 512 HTTP requests in flight. It records past-due and full slots instead of queueing a catch-up burst. All requests have distinct keys and use `POST /payments/pay` with a bill amount of EGP 10.00 and no agent. Work is split between the two synchronous mocks in normal mode, ElectroCo v1 and AquaCo. TopUpNet and NetCo normally accept work and settle later, so the load run does not count them as completed payments. Setup and post-run verification are outside the measured window. No retries are used; completions after the window are reported separately.
 
-### Recorded run: 16 December 2026
+### Current run
+
+The current run, on main with harness fix #41 (`f828666`) and mock-biller state fix #42 (`615b88e`) merged, used Anas's Mac with native PostgreSQL, one Uvicorn worker, the two synchronous mock billers over loopback, EGP 10.00 bills, no agent, 390 of 512 requests in flight, and a 400-connection cap. The harness sent HTTP `POST /payments/pay` requests, alternating ElectroCo and AquaCo. It completed 6,000 of 6,000 payments in the 60-second window at 100 payments per second offered: 99.967 completed/s, a 99.982/s steady-state mean, and a worst second of 99/s.
+
+The raw output of this run is held by the team and is not committed, so the result is reproducible rather than auditable.
+
+### Historical run: 16 December 2026
+
+That historical run used a revision without the fraud module, and its throughput was capped by the mock biller copying its whole store four times per payment; the later harness and mock-biller fixes address both.
+
+That run recorded **35.933 completed/s**, with 2,156 completions in the 60-second window, 128 after it, and 0 of the 60 one-second buckets reaching 100.
 
 Application revision measured: `57d056af5406d8322c44721a6d6402ab83140160`. This result predates the changes to push notifications and shared mock-biller state.
 

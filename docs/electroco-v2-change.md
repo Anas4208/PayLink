@@ -55,7 +55,7 @@ Three files change, and this document is the fourth:
 
 | File | Change | Why |
 | --- | --- | --- |
-| `src/billers/electroco_v2.py` | new, 446 lines | The v2 adapter, the piastre conversion, the signature, and the biller's side of the API in process (`ElectroCoV2Endpoint`), with the slow, refuse and tamper modes the hard cases need. |
+| `src/billers/electroco_v2.py` | new, 477 lines | The v2 adapter, the piastre conversion, the signature, and the biller's side of the API in process (`ElectroCoV2Endpoint`), with the slow, refuse and tamper modes the hard cases need. |
 | `src/billers/registry.py` | 15 added, 2 changed, one helper | `_adapter_for` reads `PAYLINK_ELECTROCO_API_VERSION` and returns the v2 class for the `ELECTROCO` code when it says `v2`. `build_biller` and `build_all` both go through it. |
 | `tests/test_electroco_v2.py` | new, 33 tests | The adapter's success and failure paths, the wire format, the configuration switch, the core driving it, and the containment checks in section 5. |
 | `docs/electroco-v2-change.md` | new | This document. |
