@@ -2,7 +2,7 @@
 
 PayLink is a backend API for paying bills (electricity, water, mobile credit, internet) from one wallet. Stack: Python 3.13, FastAPI, PostgreSQL 16, RabbitMQ, Docker Compose, GitHub Actions.
 
-This is Phase 2. The app exposes a health check and the TopUpNet callback, and the money core and its schema live in `src/core/payments.py` and `db/migrations`.
+This is Phase 2, the complete system: accounts and wallets, the biller catalogue, payments with fees and commissions, notifications, fraud checks and reconciliation, exposed as 42 REST endpoints in `src/api/` (schema in `docs/openapi.json`) over the money core in `src/core/payments.py` and the schema in `db/migrations`. Notifications and reconciliation run as workers behind RabbitMQ; the four mock billers run as their own services.
 
 ## Run with Docker Compose
 
@@ -104,7 +104,7 @@ It deploys the commit you are on, then creates a throwaway branch whose only cha
 | Job | Runs on | What it does |
 | --- | ------- | ------------ |
 | `test` | every push and pull request | ruff, `compileall`, `pytest` with `--cov-fail-under=70`, then a check that no test was skipped. The total and the per-module table go to the run's summary page, and `coverage.xml` is attached to the run as the `coverage-xml` artifact. |
-| `docker` | every push and pull request | builds all three images, each tagged with its readable name and with the commit (`paylink:<sha>`), then prints the tags and fails if the commit tag is missing |
+| `docker` | every push and pull request | builds all seven images (the app, the two workers and the four mock billers), each tagged with its readable name and with the commit (`paylink:<sha>`), then prints the tags and fails if the commit tag is missing |
 | `deploy` | `main` only, and only after `test` and `docker` pass | brings the whole stack up with Docker Compose, applies the migrations, and waits for `/health` to answer `{"status":"UP"}`; the run fails if it does not. Then runs `rollback-proof.sh`, so the rollback is exercised on every deploy, not just described. |
 
 The deploy job runs `scripts/deploy.sh` and `scripts/rollback-proof.sh` rather than repeating their steps in YAML. Those are the same two scripts a person runs on a laptop, so the health check and the rollback in CI are the ones documented above.
