@@ -5,7 +5,7 @@ The first six rows are the expected requirements in section 3.3 of the student b
 | Requirement | Target | Measured result |
 |---|---|---|
 | NFR-1 Correctness | 0 double charges and 0 negative balances in duplicate and concurrency tests | **0 double charges and 0 negative end balances** in the covered cases. The duplicate test observed 2 submissions, 1 payment row and 1 mock biller call. The balance race observed 2 submissions, 1 completion and 1 rejection, with both wallet buckets at EGP 0.00. See [hard-case tests](../tests/test_money_core.py) and [HTTP idempotency tests](../tests/test_idempotency_concurrency.py). |
-| NFR-2 Performance | 100 completed payments/s for 60 seconds against mock billers | **99.967 completed/s** in the current run: **6,000 of 6,000 payments** completed in the 60-second window at 100 payments/s offered. The steady-state mean was **99.982/s**, with a worst second of **99/s**. **Target met.** |
+| NFR-2 Performance | 100 completed payments/s for 60 seconds against mock billers | **99.967 completed/s** in the current run: **6,000 of 6,000 payments** completed in the 60-second window at 100 payments/s offered. The steady-state mean was **99.967/s**, with a worst second of **99/s**. **Target met.** |
 | NFR-3 Resilience | One biller outage does not stop payments to other billers | **3/3 healthy billers completed** while ElectroCo was waiting, on separate customer wallets. **1/1 outage payment** returned `UNKNOWN` with its hold intact. **Partial:** in a separate same-wallet check, a healthy AquaCo payment waited about 3 seconds for the ElectroCo request to time out. |
 | NFR-4 Modifiability | Adding a biller touches only Biller Integration and configuration | **0 files changed in the money core or API** in the initial NetCo commit (`e2b144183a6ea0d053d38e3a7708306fa301e44f`): 1 adapter, 1 registry file, 1 environment template and 2 test files. The [containment test](../tests/test_hard_case_8_new_biller.py) found 2 production Python files mentioning NetCo, both under `src/billers/`. |
 | NFR-5 Auditability | 100% of money movements have a corresponding audit entry with who, when and why | **9,256/9,256 (100%)** of the benchmark database's ledger entries had a matching audit entry, including top-ups, holds, charges and fees. A follow-up query on the same database found **0** entries without a match with actor type, timestamp and reason. This sample does not measure every other movement, such as refunds and cash top-ups. |
@@ -26,9 +26,9 @@ The generator schedules one arrival per 10 ms slot for 60 seconds, with up to 51
 
 ### Current run
 
-The current run, on main with harness fix #41 (`f828666`) and mock-biller state fix #42 (`615b88e`) merged, used Anas's Mac with native PostgreSQL, one Uvicorn worker, the two synchronous mock billers over loopback, EGP 10.00 bills, no agent, 390 of 512 requests in flight, and a 400-connection cap. The harness sent HTTP `POST /payments/pay` requests, alternating ElectroCo and AquaCo. It completed 6,000 of 6,000 payments in the 60-second window at 100 payments per second offered: 99.967 completed/s, a 99.982/s steady-state mean, and a worst second of 99/s.
+The current run, on main with harness fix #41 (`f828666`) and mock-biller state fix #42 (`615b88e`) merged, used Anas's Mac with native PostgreSQL, one Uvicorn worker, the two synchronous mock billers over loopback, EGP 10.00 bills, no agent, 390 of 512 requests in flight, and a 400-connection cap. The harness sent HTTP `POST /payments/pay` requests, alternating ElectroCo and AquaCo. It completed 6,000 of 6,000 payments in the 60-second window at 100 payments per second offered: 99.967 completed/s, a 99.967/s steady-state mean, and a worst second of 99/s.
 
-The raw output of this run is held by the team and is not committed, so the result is reproducible rather than auditable.
+The run's raw JSON is not committed; its captured terminal output is in [load-run-99.967.png](load-run-99.967.png), which shows the 60-second window, 6,000 of 6,000 payments completed at 100 payments/s offered on one worker, with in-flight requests capped by PostgreSQL's `max_connections` of 400.
 
 ### Historical run: 16 December 2026
 
@@ -45,7 +45,7 @@ Machine: Linux VM with **one usable logical CPU** on an Intel Xeon Platinum 8375
 - **121** wallets checked (120 customers and the platform). The checks found **0** payment/response mismatches, **0** payment-ledger mismatches, **0** wallet balance mismatches (SQL and HTTP), and **0** negative ending wallet buckets. All **9,256** rows had a matching audit entry.
 - The shared CPU was saturated during steady load: `/proc/stat` idle and I/O-wait counters did not increase between 18:48:38 and 18:49:35 UTC. PostgreSQL activity snapshots also showed up to **10** sessions waiting on locks, and PostgreSQL logged waits on customer advisory locks. CPU and lock waits limited the combined client/API/database run; this measurement does not isolate how much each process contributed. The app opens a PostgreSQL connection per request. No changes to locking, connection handling or application behaviour were made for the run.
 
-[Raw benchmark output](load-payment-results.json) includes the 60 per-second completion counts and the reconciliation checks. An initial run with a generator that could catch up after a late slot yielded 37.683/s. The recorded run corrects that pacing issue, not the application, and does not meet the target either.
+The raw output of that earlier run is [load-payment-results.json](load-payment-results.json): it holds the 35.933/s run above, not the 99.967/s run, and it includes the 60 per-second completion counts and the reconciliation checks. An initial run with a generator that could catch up after a late slot yielded 37.683/s. The recorded run corrects that pacing issue, not the application, and does not meet the target either.
 
 ## Run the biller outage test
 
