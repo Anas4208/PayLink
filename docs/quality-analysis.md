@@ -14,8 +14,8 @@ that matter are the deadline, the connection pool and the per-wallet lock, not
 the query plan.
 
 Measured: 6,000 of 6,000 payments completed in a 60-second window at 100
-payments/s offered, 99.67 completed/s across the window, steady-state mean
-99.67/s, worst second 99/s. In-flight requests reached 390 of the 512 the
+payments/s offered, 99.967 completed/s across the window, steady-state mean
+99.967/s, worst second 99/s. In-flight requests reached 390 of the 512 the
 harness wanted, which is the database's `max_connections` of 400 rather than a
 limit of the app.
 
