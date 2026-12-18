@@ -6,10 +6,11 @@ This is Phase 2, the complete system: accounts and wallets, the biller catalogue
 
 ## Run with Docker Compose
 
-Requires Docker with Docker Compose. From a fresh clone it is two commands:
+Requires Docker with Docker Compose. From a fresh clone, run `./scripts/setup.sh` once before `docker compose up --build`; it writes the TopUpNet callback secret.
 
 ```
 git clone https://github.com/Anas4208/PayLink.git && cd PayLink
+./scripts/setup.sh
 docker compose up --build
 ```
 
